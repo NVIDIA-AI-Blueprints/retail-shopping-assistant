@@ -173,7 +173,7 @@ jobs:
           echo "Scenarios: $scenarios"
           label="qa-sweep-${GITHUB_RUN_ID}"
           pip install --quiet requests pyyaml openai
-          python -m tests.evaluation.src.replay --only "$scenarios" --label "$label" --concurrency 3 \
+          python -m tests.evaluation.src.replay --only "$scenarios" --label "$label" --concurrency 1 \
             | tee replay-summary.txt
           report="tests/evaluation/results/val/$label/report.md"
           if [ -f "$report" ]; then

@@ -187,6 +187,8 @@ def build_trace(calls: list[dict]) -> tuple[list[dict], list[dict]]:
     test's time, not the hosted endpoint's.
     """
 
+    if not calls:
+        return [], []
     origin = _ms(calls[0]["start_time"])
     lines, manifest = [], []
     previous_end: dict[str, float] = {}
@@ -274,6 +276,11 @@ def capture(label: str, since: str, results: Path, timeout_s: float = 300, every
         lines, manifest = build_trace(answered)
         checks = check_against_replay(manifest, results)
         if all(check["calls_match"] for check in checks) or monotonic() > deadline:
+            if not answered:
+                raise RuntimeError(
+                    f"no model call of {label} was answered ({len(calls)} refused by the "
+                    "endpoint): capture again with a lower CONCURRENCY"
+                )
             return lines, manifest, checks, len(calls) - len(answered)
         sleep(every_s)
 

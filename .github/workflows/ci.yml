@@ -89,6 +89,8 @@ jobs:
       # Temporary QA suite in blueprint-github-test. Switch back to
       # retail_shopping_assistant once the suite is promoted.
       TEST_MARKER: retail_shopping_assistant_staging
+      # The QA suite checks guardrails; deploy them (off by default since #358).
+      GUARDRAILS_AVAILABLE: "true"
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4

@@ -124,7 +124,10 @@ def messages(span: dict) -> list[dict]:
 
     rebuilt = []
     for fields in _nested(span["attributes"], "llm.input_messages").values():
-        message = {"role": fields["message.role"], "content": _content(fields)}
+        role = fields.get("message.role")
+        if role is None:
+            continue
+        message = {"role": role, "content": _content(fields)}
         calls = _nested(fields, "message.tool_calls")
         if calls:
             message["tool_calls"] = [

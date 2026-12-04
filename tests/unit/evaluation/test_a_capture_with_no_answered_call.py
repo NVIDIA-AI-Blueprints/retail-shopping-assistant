@@ -30,3 +30,14 @@ def test_capture_with_every_call_refused_names_the_refusals(monkeypatch, tmp_pat
 
     with pytest.raises(RuntimeError, match=r"2 refused by the endpoint"):
         trace_capture.capture("trace-0a1b2c3d", "2026-12-02T12:00:00Z", tmp_path)
+
+
+def test_messages_skips_incomplete_input_message_without_role() -> None:
+    span = {
+        "attributes": {
+            "llm.input_messages.0.message.role": "user",
+            "llm.input_messages.0.message.content": "hello",
+            "llm.input_messages.1.message.content": "missing role",
+        }
+    }
+    assert trace_capture.messages(span) == [{"role": "user", "content": "hello"}]

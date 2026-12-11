@@ -207,6 +207,7 @@ jobs:
           # Notebook 5 runs in its own job, so its checks are deselected here.
           docker run --rm \
             --net=host \
+            --user "$(id -u):$(id -g)" --group-add 0 \
             -v "$(pwd)/$QA_INPUT:/app/input/retail_shopping_assistant_staging" \
             -v "$(pwd):/workspace" \
             "$TEST_IMAGE" \
@@ -324,6 +325,7 @@ jobs:
           fi
 
           docker run --rm \
+            --user "$(id -u):$(id -g)" --group-add 0 \
             -v "$(pwd)/$QA_INPUT:/app/input/retail_shopping_assistant_staging" \
             -v "$(pwd):/workspace" \
             "$TEST_IMAGE" \

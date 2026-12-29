@@ -11,6 +11,18 @@ published contract, and [API Reference](API.md) covers the wire format.
 
 [Open the architecture diagram at full size](images/retail-diagram-shopping-assistant-blueprint.jpg).
 
+The same store can also serve shoppers' personal agents, such as Muse and
+Gemini, through the optional agent gateway. The website path is unchanged:
+
+![Architecture with personal agents](images/personal-agents-architecture.svg)
+
+[Open the personal agents diagram at full size](images/personal-agents-architecture.svg).
+
+Muse can use both doors: a conversation with the retailer's agent, or the
+store tools directly. Gemini uses the store tools only. Every path ends at the
+same catalog and cart service.
+[Personal Agents](PERSONAL_AGENTS.md) explains both paths.
+
 ## Who owns what
 
 The design is a set of ownership boundaries. Most rules in this document follow
@@ -82,9 +94,17 @@ changing the runtime.
   configurable 45-second model-stage deadline, and the editor gets only the
   time left. A timeout clears undelivered products and returns a fixed retry
   response rather than an unverified draft.
-- **Cart mutations are idempotent.** Adds use catalog `product_id`; removes and
-  quantity changes use an opaque `cart_line_id`. Each mutation commits with an
-  owner-scoped idempotency record, so a retry replays instead of double-acting.
+- **Cart mutations are idempotent.** Adds use catalog `product_id`; removes,
+  quantity and size changes use an opaque `cart_line_id`. Each mutation commits
+  with an owner-scoped idempotency record, so a retry replays instead of
+  double-acting.
+- **Several tool calls in one step run one at a time.** The assistant asks for
+  one call per step (`parallel_tool_calls: false`), but some providers ignore
+  that. A step's calls then run in the order the model sent them, each through
+  its own checks, so the result does not depend on the provider.
+- **The cart service holds the cart rules.** The memory service checks every
+  add and size change against the catalog (product, price, size, stock), so
+  the assistant, the website and an outside agent get the same answers.
 - **A blocked turn stays durable** for replay and audit, and is excluded from
   the model's context.
 

@@ -170,6 +170,8 @@ services:
       - SHUTDOWN_GRACE_SECONDS=${SHUTDOWN_GRACE_SECONDS:-}
       - MEMORY_TURN_ABANDON_SECONDS=${MEMORY_TURN_ABANDON_SECONDS:-}
       - MEMORY_RECENT_TURNS=${MEMORY_RECENT_TURNS:-}
+      # The cart checks products, prices, sizes and stock against the catalog.
+      - CATALOG_RETRIEVER_URL=${CATALOG_RETRIEVER_URL:-}
     volumes:
       - ./shared:/app/shared
       - memory-data:/data

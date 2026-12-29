@@ -188,14 +188,18 @@ evidence.
 Two guards matter. When the request names products, refs outside that named set
 are blocked before any mutation, so a stale remembered ref cannot add something
 the shopper did not ask for; and `expected_display_name` must resolve to the
-selected ref. Each mutation commits with an owner-scoped idempotency record, so
-a retry replays rather than double-adding. Partial success is allowed and must
-be reported as partial.
+selected ref. A ref that cannot be resolved is reported and left out; the
+rest go to the cart service in one request, which checks each against the
+catalog and adds all of them or none. That request commits with an
+owner-scoped idempotency record, so a retry replays rather than double-adding.
+Anything not added must be reported as not added.
 
 ### `remove_cart_item_tool`
 
-Removes quantity from an explicit `CART_LINE_ID`, which must come from a cart
-read — never guessed from a product name. The result returns to the model
+Removes every line the shopper named in one call: a list of `CART_LINE_ID`
+values from a cart read — never guessed from a product name — each with an
+optional `quantity` (the whole line if left out). The cart service removes from
+all of them or, if any line is missing, from none. The result returns to the model
 rather than the shopper, so a compound request like "swap this for that and
 tell me the new total" can finish its calls first.
 
@@ -204,14 +208,14 @@ tell me the new total" can finish its calls first.
 Changes one line's quantity, its size, or both. `quantity` is the total to end
 up with.
 
-A size change is the interesting case: the cart has no size-change operation,
-because a size is a separate line. The tool adds the new size and then removes
-the old one, **in that order**, so a failure between the two leaves the shopper
-an extra line rather than nothing, and the result names the line still to be
-removed.
+A size is a separate cart line, so a size change moves the line: the cart
+service replaces the old line with one of the new size, merging into a line
+of that size if the cart holds one, in a single transaction. Either both
+happen or neither does.
 
-It refuses `quantity: 0` and points at `remove_cart_item_tool`, and refuses a
-size the catalog does not sell for that product, naming the sizes it does.
+It refuses `quantity: 0` and points at `remove_cart_item_tool`. The cart
+service refuses a size the catalog does not sell for that product, naming the
+sizes it does.
 
 ### `get_store_policy_tool`
 

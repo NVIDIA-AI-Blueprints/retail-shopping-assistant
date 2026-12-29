@@ -11,13 +11,12 @@ from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel, Field, ValidationError
-from shared.commerce_contracts import ProductSummary
+from shared.commerce_contracts import CommerceError, ProductSummary
+from shared.commerce_tools import ONE_SIZE, catalog_sizes, size_change_refusal, sold_size
 
 from .agenttypes import Cart
 from .catalog_format import _format_product_refs
 from .product_records import (
-    _ONE_SIZE,
-    _advertised_sizes,
     _normalize_product_name,
     _product_name_tokens,
     _product_name_tokens_match,
@@ -190,7 +189,7 @@ def _the_only_one_on_screen_in_that_size(
             # and guessing from silence is how a wrong dress reaches a cart.
             return False
         values = {str(value).strip().casefold() for value in sizes}
-        if values != {_ONE_SIZE} and wanted in values:
+        if values != {ONE_SIZE} and wanted in values:
             fits.append(str(ref))
     return len(fits) == 1 and _same_reference(fits[0], str(product.product_id))
 
@@ -322,31 +321,19 @@ def _cart_size_issue(
 ) -> str:
     """Say why this size cannot be added, or "" if it can.
 
-    A sized product needs a size the catalog sells and that the shopper's own
-    words settle, by naming it on any turn or by their own "smallest" or
-    "largest". A size the model picked from the range is asked for instead.
+    Whether the store sells the size is the store's rule (`sold_size`, the one
+    the gateway applies). On top of it, the shopper's own words must settle
+    the size, by naming it on any turn or by their own "smallest" or
+    "largest": a size the model picked from the range is asked for instead.
     """
 
-    sizes = _advertised_sizes(product)
+    sold = sold_size(product, size)
+    if isinstance(sold, CommerceError):
+        return _store_refusal(sold, product, size)
+    if sold is None:
+        return ""
     chosen = (size or "").strip()
-    if not sizes:
-        # The catalog said nothing. Refusing here would block a cart on missing
-        # data rather than on a real disagreement.
-        return ""
-    if sizes == [_ONE_SIZE]:
-        return ""
-    if not chosen:
-        return (
-            f"SIZE REQUIRED. '{product.display_name}' is sold in "
-            f"{', '.join(sizes)}. Ask the shopper which size and add it then. "
-            "Nothing was added."
-        )
-    if not any(chosen.casefold() == value.casefold() for value in sizes):
-        return (
-            f"SIZE '{chosen}' is not sold for '{product.display_name}'. "
-            f"Available: {', '.join(sizes)}. Ask the shopper which of those "
-            "they want. Nothing was added."
-        )
+    sizes = catalog_sizes(product)
     if catalog_vocabulary and not _size_the_conversation_settles(
         chosen, sizes, catalog_vocabulary
     ):
@@ -359,6 +346,36 @@ def _cart_size_issue(
     return ""
 
 
+def _store_refusal(error: CommerceError, product: Any, size: str | None) -> str:
+    """The store's refusal of a cart change, in the words the model acts on."""
+
+    name = product.display_name
+    sizes = ", ".join(error.details.get("sizes") or catalog_sizes(product))
+    if error.code == "size_required":
+        return (
+            f"SIZE REQUIRED. '{name}' is sold in {sizes}. Ask the shopper "
+            "which size and add it then. Nothing was added."
+        )
+    if error.code == "size_not_sold":
+        return (
+            f"SIZE '{(size or '').strip()}' is not sold for '{name}'. "
+            f"Available: {sizes}. Ask the shopper which of those they want. "
+            "Nothing was added."
+        )
+    if error.code == "no_other_size":
+        return (
+            f"'{name}' is sold in one size, so this line has no size to "
+            "change. If the shopper meant a different item, call "
+            "get_cart_tool and use that line's CART_LINE_ID."
+        )
+    if error.code == "out_of_stock":
+        return (
+            f"OUT OF STOCK. {error.message} Tell the shopper, and offer "
+            "another size or product. Nothing was added."
+        )
+    return f"{error.message} Nothing was added."
+
+
 def _one_size_note(product: Any, size: str | None) -> str:
     """Say a size was dropped because this product comes in only one.
 
@@ -367,9 +384,9 @@ def _one_size_note(product: Any, size: str | None) -> str:
     """
 
     chosen = (size or "").strip()
-    if not chosen or _advertised_sizes(product) != [_ONE_SIZE]:
+    if not chosen or catalog_sizes(product) != [ONE_SIZE]:
         return ""
-    if chosen.casefold() == _ONE_SIZE:
+    if chosen.casefold() == ONE_SIZE:
         return ""
     return (
         f"- {product.display_name}: added as one size. This product is sold "
@@ -406,18 +423,13 @@ def _size_the_conversation_settles(
 def _cart_resize_issue(product: Any, size: str) -> str:
     """Say why this line cannot move to this size, or "" if it can.
 
-    Stricter than an add: a product sold in one size (or with no sizes) has
-    no second size to move to, so a resize against it is a misread line.
+    The store's rule (`size_change_refusal`, the one the gateway applies):
+    stricter than an add, since a product sold in one size has no second
+    size to move to, so a resize against it is a misread line.
     """
 
-    sizes = _advertised_sizes(product)
-    if not sizes or sizes == [_ONE_SIZE]:
-        return (
-            f"'{product.display_name}' is sold in one size, so this line has "
-            "no size to change. If the shopper meant a different item, call "
-            "get_cart_tool and use that line's CART_LINE_ID."
-        )
-    return _cart_size_issue(product, size)
+    refusal = size_change_refusal(product, size)
+    return _store_refusal(refusal, product, size) if refusal else ""
 
 
 def _cart_line_by_id(cart_line_id: str, cart: Cart) -> dict[str, Any] | None:

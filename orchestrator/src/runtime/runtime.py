@@ -21,16 +21,18 @@ from shared.commerce_contracts import (
     CatalogCapabilities,
     GetCartInput,
 )
+from shared.commerce_tools import (
+    get_cart,
+)
+from shared.model_config import NO_THINKING
 
 from ..agenttypes import Cart, State
+from ..cart_service import CartService
 from ..catalog_capabilities import (
     CatalogCapabilitiesClient,
     format_catalog_capabilities_for_prompt,
 )
 from ..category_resolver import CatalogVocabularyJudge
-from ..commerce_tools import (
-    get_cart,
-)
 from ..conversation_memory import (
     ConversationMemoryClient,
 )
@@ -264,6 +266,9 @@ class DeepAgentsRuntime(GroundingMixin, ConversationTurnMixin, PromptAssemblyMix
         )
         self._conversation_memory = ConversationMemoryClient(config.memory_port)
         self._conversation_products = ConversationProductsClient(config.memory_port)
+        # The cart service checks every add and size change against the
+        # catalog, the same rules a shopper's own agent meets.
+        self._cart_service = CartService(config.memory_port)
         # Fails closed when weather is disabled or unconfigured: every call
         # returns a typed failure, which the reply degrades into occasion
         # styling.
@@ -1024,7 +1029,7 @@ class DeepAgentsRuntime(GroundingMixin, ConversationTurnMixin, PromptAssemblyMix
             # budget. Timing out also lets `max_retries` fire, since a hang is
             # not an error.
             timeout=self._model_request_timeout(),
-            extra_body={"chat_template_kwargs": {"enable_thinking": False}},
+            extra_body=NO_THINKING,
         )
 
     def _create_skills_backend(self):

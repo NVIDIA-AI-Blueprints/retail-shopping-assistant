@@ -115,6 +115,24 @@ class TestReadCart:
         )
 
 
+class CartService:
+    """The store's cart service: records each change, answers with `result`."""
+
+    def __init__(self, result: CartMutationResult | None = None) -> None:
+        self.result = result or CartMutationResult(ok=True)
+        self.calls: list[tuple] = []
+
+    def set_quantity(self, cart_user_id, *, cart_line_id, quantity, idempotency_key):
+        self.calls.append((cart_user_id, cart_line_id, quantity, idempotency_key))
+        return self.result
+
+
+def _refused(code: str, message: str = "Refused.") -> CartService:
+    return CartService(
+        CartMutationResult(ok=False, error=CommerceError(code=code, message=message))
+    )
+
+
 class TestUpdateQuantity:
     def _patch(self, client, **body):
         payload = {"quantity": 2, "idempotency_key": "k-1"}
@@ -128,17 +146,26 @@ class TestUpdateQuantity:
     ) -> None:
         """The mutation returns only the changed line; a panel needs all of it."""
 
-        monkeypatch.setattr(
-            cart_module,
-            "update_cart_item",
-            lambda *a, **k: CartMutationResult(ok=True, changed_line=None),
-        )
+        monkeypatch.setattr(cart_module, "cart_service", CartService())
         monkeypatch.setattr(cart_module, "get_cart", _ok_read)
 
         response = self._patch(cart_client)
 
         assert response.status_code == 200
         assert len(response.json()["lines"]) == 1
+
+    def test_the_change_goes_to_the_cart_service_for_the_browsers_cart(
+        self, cart_module, cart_client, monkeypatch
+    ) -> None:
+        """The cart service applies the same cart rules to the website and to agents."""
+
+        service = CartService()
+        monkeypatch.setattr(cart_module, "cart_service", service)
+        monkeypatch.setattr(cart_module, "get_cart", _ok_read)
+
+        self._patch(cart_client, quantity=3)
+
+        assert service.calls == [(cart_module.cart_user_id_for("cart-abc"), "line-1", 3, "k-1")]
 
     def test_a_reused_key_for_a_different_quantity_is_a_conflict(
         self, cart_module, cart_client, monkeypatch
@@ -150,17 +177,9 @@ class TestUpdateQuantity:
         with no way to tell why.
         """
 
+        message = "That idempotency key was already used for a different cart change."
         monkeypatch.setattr(
-            cart_module,
-            "update_cart_item",
-            lambda *a, **k: CartMutationResult(
-                ok=False,
-                error=CommerceError(
-                    code="cart_update_failed",
-                    message="Cart quantity update was rejected.",
-                    details={"status_code": 409},
-                ),
-            ),
+            cart_module, "cart_service", _refused("idempotency_conflict", message)
         )
 
         response = self._patch(cart_client)
@@ -171,31 +190,15 @@ class TestUpdateQuantity:
     def test_an_unknown_line_is_not_found(
         self, cart_module, cart_client, monkeypatch
     ) -> None:
-        monkeypatch.setattr(
-            cart_module,
-            "update_cart_item",
-            lambda *a, **k: CartMutationResult(
-                ok=False,
-                error=CommerceError(
-                    code="cart_line_not_found", message="No such line."
-                ),
-            ),
-        )
+        monkeypatch.setattr(cart_module, "cart_service", _refused("cart_line_not_found"))
 
         assert self._patch(cart_client).status_code == 404
 
-    def test_a_transport_failure_is_a_bad_gateway(
+    def test_an_unreachable_cart_is_a_bad_gateway(
         self, cart_module, cart_client, monkeypatch
     ) -> None:
         monkeypatch.setattr(
-            cart_module,
-            "update_cart_item",
-            lambda *a, **k: CartMutationResult(
-                ok=False,
-                error=CommerceError(
-                    code="cart_update_failed", message="Cart update failed."
-                ),
-            ),
+            cart_module, "cart_service", _refused("cart_update_failed")
         )
 
         assert self._patch(cart_client).status_code == 502
@@ -205,11 +208,7 @@ class TestUpdateQuantity:
     ) -> None:
         """Zero removes the line -- the same contract the agent's tool uses."""
 
-        monkeypatch.setattr(
-            cart_module,
-            "update_cart_item",
-            lambda *a, **k: CartMutationResult(ok=True, changed_line=None),
-        )
+        monkeypatch.setattr(cart_module, "cart_service", CartService())
         monkeypatch.setattr(
             cart_module,
             "get_cart",

@@ -230,6 +230,12 @@ class ShopperSkillActivationMiddleware(AgentMiddleware):
         )
         self._input_guardrail_tool_gate = input_guardrail_tool_gate
         self._lock = Lock()
+        # Providers may ignore `parallel_tool_calls: False` and return several
+        # calls in one step. They run one at a time, in the order the model
+        # sent them, so each sees the cart, grants and search count the one
+        # before it left.
+        self._sync_call_lock = Lock()
+        self._async_call_lock = asyncio.Lock()
 
     def activate(
         self,
@@ -330,10 +336,11 @@ class ShopperSkillActivationMiddleware(AgentMiddleware):
         if self._input_guardrail_tool_gate is not None:
             self._input_guardrail_tool_gate.require_allowed()
 
-        rejection = self._tool_call_rejection(request)
-        if rejection is None:
-            return handler(request)
-        return _tool_rejection_message(request, rejection)
+        with self._sync_call_lock:
+            rejection = self._tool_call_rejection(request)
+            if rejection is None:
+                return handler(request)
+            return _tool_rejection_message(request, rejection)
 
     async def awrap_tool_call(
         self,
@@ -345,10 +352,11 @@ class ShopperSkillActivationMiddleware(AgentMiddleware):
         if self._input_guardrail_tool_gate is not None:
             await self._input_guardrail_tool_gate.wait()
 
-        rejection = self._tool_call_rejection(request)
-        if rejection is None:
-            return await handler(request)
-        return _tool_rejection_message(request, rejection)
+        async with self._async_call_lock:
+            rejection = self._tool_call_rejection(request)
+            if rejection is None:
+                return await handler(request)
+            return _tool_rejection_message(request, rejection)
 
     def _prepare_model_request(self, request: ModelRequest) -> ModelRequest:
         with self._lock:
@@ -545,18 +553,6 @@ class ShopperSkillActivationMiddleware(AgentMiddleware):
     def _validate_model_response(self, response: ModelResponse) -> ModelResponse:
         with self._lock:
             status = self._status
-        if status == "active":
-            shopping_calls = [
-                tool_call
-                for message in response.result
-                for tool_call in _value(message, "tool_calls") or []
-                if _value(tool_call, "name") in SHOPPING_TOOL_POLICIES
-            ]
-            if len(shopping_calls) > 1:
-                raise ShopperSkillActivationError(
-                    "The model requested multiple shopping tools in one step."
-                )
-            return response
         if status != "pending":
             return response
 

@@ -7,7 +7,7 @@ This file is a working guide for coding agents and contributors in this reposito
 Retail Shopping Assistant is a multi-service application with:
 - `orchestrator`: FastAPI + Deep Agents SDK orchestration over deterministic catalog and cart tools.
 - `catalog_retriever`: FastAPI service for text embedding retrieval against Milvus.
-- `memory_retriever`: FastAPI + single-replica SQLite service for ordered durable conversation turns, exact finalized-turn replay, stable cart-line IDs, and atomically idempotent add/remove/quantity mutations.
+- `memory_retriever`: FastAPI + single-replica SQLite service for ordered durable conversation turns, exact finalized-turn replay, stable cart-line IDs, and atomically idempotent cart add/remove/quantity/size mutations checked against the catalog.
 - `guardrails`: FastAPI wrapper around NeMo Guardrails input/output safety checks.
 - `ui`: React + TypeScript chat UI using SSE streaming.
 - `shared`: Shared YAML configs, JSONL catalog data/role sidecars, and image assets.
@@ -57,7 +57,7 @@ Top-level orchestration is via `docker-compose.yaml`; optional locally deployed 
 - Catalog intent validation/execution: `orchestrator/src/catalog_request.py`
 - Which advertised category or subcategory a product word maps to (vocabulary
   judge and advertised-taxonomy comparison): `orchestrator/src/category_resolver.py`
-- Commerce service adapters: `orchestrator/src/commerce_tools.py`
+- Commerce service adapters: `shared/commerce_tools.py`
 - Operator-managed store policy content: `shared/configs/orchestrator/store_policies.yaml`
 - Shopper behavior skills and references: `orchestrator/skills/shopper/`
 - Image/video perception: `orchestrator/src/media_perception.py`
@@ -309,11 +309,15 @@ Key env vars:
   deterministic `view_cart_total` tool uses stored prices instead of letting
   the LLM do arithmetic.
 - The serving cart tools require a `PRODUCT_REF` from catalog search for adds and
-  a `CART_LINE_ID` from cart state for removals. Adds revalidate the product
-  against the active catalog before changing memory state.
-- Cart adds use catalog `product_id`; removals and quantity changes use the
-  memory service's opaque, non-reusable `cart_line_id`. All three mutations
-  share one owner-scoped idempotency ledger. The cart change and replay record
+  a `CART_LINE_ID` from cart state for removals.
+- The memory service is the store's cart service: the assistant, the website
+  and the optional agent gateway all write carts through it. Adds
+  (`/cart/items`, all or none) and size changes (`/cart/{line}/size`, one
+  step) take product IDs and sizes only; it reads name, price, sizes and stock
+  from the catalog retriever and refuses what the catalog cannot sell.
+- Cart adds use catalog `product_id`; removals, quantity and size changes use
+  the memory service's opaque, non-reusable `cart_line_id`. All cart
+  mutations share one owner-scoped idempotency ledger. The cart change and replay record
   commit in the same SQLite transaction, so identical retries replay once and
   conflicting key reuse fails without mutation. Mutation records currently
   persist for the SQLite database lifetime; retention policy remains follow-up

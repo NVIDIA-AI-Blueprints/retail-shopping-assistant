@@ -21,14 +21,15 @@ from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
-from shared.commerce_contracts import GetCartInput, UpdateCartItemInput
+from shared.commerce_contracts import GetCartInput
+from shared.commerce_tools import cart_user_id_for, get_cart
 from shared.model_config import GUARDRAIL_ROLES, resolve_model_config
 
 from .agenttypes import Cart, State
-from .commerce_tools import get_cart, update_cart_item
+from .cart_service import CartService
 from .config import load_config
 from .media_perception import MEDIA_ONLY_QUERY
-from .runtime.identity import cart_user_id_for, create_request_identity
+from .runtime.identity import create_request_identity
 from .runtime.runtime import DeepAgentsRuntime
 
 # Configure logging
@@ -87,6 +88,7 @@ _configure_tracing()
 try:
     config = load_config()  # Load and validate configuration
     assistant_runtime = DeepAgentsRuntime(config)
+    cart_service = CartService(config.memory_port)
 except Exception as e:
     logger.error(f"Failed to initialize application: {e}")
     raise
@@ -468,39 +470,25 @@ async def set_cart_line_quantity(
     request: CartQuantityRequest,
     cart_id: str,
 ) -> CartReadResponse:
-    """Set one line to an absolute quantity. Zero removes the line."""
+    """Set one line to an absolute quantity. Zero removes the line.
+
+    Written through the store's cart service, like every other cart change.
+    """
 
     cart_user_id = _cart_user_id(cart_id)
     result = await asyncio.to_thread(
-        update_cart_item,
-        UpdateCartItemInput(
-            user_id=str(cart_user_id),
-            cart_line_id=cart_line_id,
-            quantity=request.quantity,
-            idempotency_key=request.idempotency_key,
-        ),
-        config.memory_port,
+        cart_service.set_quantity,
+        cart_user_id,
+        cart_line_id=cart_line_id,
+        quantity=request.quantity,
+        idempotency_key=request.idempotency_key,
     )
     if not result.ok:
         code = result.error.code if result.error else ""
         message = result.error.message if result.error else "Cart update failed"
-        details = (result.error.details if result.error else None) or {}
-        upstream = details.get("status_code")
-        if code == "cart_line_not_found":
-            # A line the shopper no longer has is their answer, not a fault.
-            status = 404
-        elif isinstance(upstream, int) and 400 <= upstream < 500:
-            # Pass a client error through as one. Reusing an idempotency key
-            # for a different quantity is a 409, and a caller that sees 502
-            # will retry a request that can only fail the same way.
-            status = upstream
-            if upstream == 409:
-                message = (
-                    "That idempotency key was already used for a different "
-                    "cart change. Use a new key for a new change."
-                )
-        else:
-            status = 502
+        # A line the shopper no longer has is their answer, not a fault. A
+        # reused key reported as 502 would be retried, and can only fail again.
+        status = {"cart_line_not_found": 404, "idempotency_conflict": 409}.get(code, 502)
         raise HTTPException(status_code=status, detail=message)
 
     # The mutation returns only the changed line; the panel needs the whole

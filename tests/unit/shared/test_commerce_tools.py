@@ -8,30 +8,30 @@ from pathlib import Path
 
 import pytest
 import requests
-from orchestrator.src import commerce_tools as commerce_tools_mod
-from orchestrator.src.commerce_tools import (
-    add_cart_item,
-    check_active_promotions,
-    check_product_availability,
-    get_cart,
-    get_product_details,
-    get_store_policy,
-    remove_cart_item,
-    search_catalog,
-    update_cart_item,
-)
+from shared import commerce_tools as commerce_tools_mod
 from shared.commerce_contracts import (
-    AddCartItemInput,
+    AddCatalogItemInput,
     CheckActivePromotionsResult,
     CheckProductAvailabilityInput,
     GetCartInput,
     GetProductDetailsInput,
     GetStorePolicyInput,
     Money,
+    ProductDetail,
     ProductSummary,
-    RemoveCartItemInput,
+    ProductVariant,
     SearchCatalogInput,
     UpdateCartItemInput,
+)
+from shared.commerce_tools import (
+    check_active_promotions,
+    check_product_availability,
+    get_cart,
+    get_product_details,
+    get_store_policy,
+    search_catalog,
+    update_cart_item,
+    vet_catalog_item,
 )
 
 
@@ -392,90 +392,75 @@ def test_get_cart_maps_memory_rows_to_contract_cart() -> None:
     assert result.cart.subtotal.amount == 298.98
 
 
-def test_add_cart_item_posts_memory_payload_and_returns_message() -> None:
-    session = FakeSession(
-        FakeResponse(
-            {
-                "cart_line": {
-                    "cart_line_id": "line-17",
-                    "product_id": "prod_123",
-                    "item": "Silk Dress",
-                    "amount": 2,
-                    "price": 49.99,
-                },
-                "message": "added 2 Silk Dress",
-            }
-        )
-    )
+def _pant(**fields) -> ProductDetail:
+    defaults = {"price": Money(amount=49.9), "attributes": {"sizes": ["S", "M"]}}
+    return ProductDetail(product_id="p-1", display_name="Travel Pant", **{**defaults, **fields})
 
-    result = add_cart_item(
-        AddCartItemInput(
-            user_id="42",
-            product_id="prod_123",
-            display_name="Silk Dress",
-            quantity=2,
-            unit_price=Money(amount=49.99),
-            idempotency_key="cart-add-1",
+
+def _vet(product: ProductDetail, size: str | None = "M"):
+    request = AddCatalogItemInput(
+        user_id="42", product_id="p-1", quantity=1, idempotency_key="add-1", size=size
+    )
+    return vet_catalog_item(request, product)
+
+
+@pytest.mark.parametrize(
+    ("product", "code"),
+    [
+        (_pant(price=None), "price_unavailable"),
+        (_pant(availability="out_of_stock"), "out_of_stock"),
+        (
+            _pant(
+                variants=[
+                    ProductVariant(
+                        variant_id="v-m",
+                        product_id="p-1",
+                        display_name="Travel Pant M",
+                        options={"size": "m"},
+                        availability="out_of_stock",
+                    )
+                ]
+            ),
+            "out_of_stock",
         ),
-        "http://memory-retriever:8011",
-        session=session,
+    ],
+)
+def test_vet_catalog_item_refuses_what_the_catalog_cannot_sell(product, code) -> None:
+    assert _vet(product).code == code
+
+
+def test_vet_catalog_item_matches_a_sold_size_without_case() -> None:
+    assert _vet(_pant(), size="m").size == "M"
+
+
+@pytest.mark.parametrize(("size", "code"), [("XL", "size_not_sold"), (None, "size_required")])
+def test_vet_catalog_item_needs_a_size_the_catalog_sells(size, code) -> None:
+    refusal = _vet(_pant(), size=size)
+
+    assert refusal.code == code
+    assert refusal.details == {"sizes": ["S", "M"]}
+
+
+def test_vet_catalog_item_drops_a_size_for_a_one_size_product() -> None:
+    assert _vet(_pant(attributes={"sizes": ["onesize"]})).size is None
+
+
+def test_vet_catalog_item_allows_unknown_stock_and_another_sizes_shortage() -> None:
+    variant = ProductVariant(
+        variant_id="v-s",
+        product_id="p-1",
+        display_name="Travel Pant S",
+        options={"size": "S"},
+        availability="out_of_stock",
     )
 
-    assert result.ok is True
-    assert session.calls[0]["url"] == "http://memory-retriever:8011/user/42/cart/add"
-    assert session.calls[0]["json"] == {
-        "product_id": "prod_123",
-        "item": "Silk Dress",
-        "amount": 2,
-        "price": 49.99,
-        "idempotency_key": "cart-add-1",
-    }
-    assert result.changed_line.cart_line_id == "line-17"
-    assert result.changed_line.product_id == "prod_123"
-    assert result.message == "added 2 Silk Dress"
-    assert result.meta.idempotency_key == "cart-add-1"
+    item = _vet(_pant(variants=[variant]))
 
-
-def test_remove_cart_item_posts_memory_payload_and_returns_message() -> None:
-    session = FakeSession(
-        FakeResponse(
-            {
-                "cart_line": {
-                    "cart_line_id": "line-17",
-                    "product_id": "prod_123",
-                    "item": "Silk Dress",
-                    "amount": 1,
-                    "price": 49.99,
-                },
-                "message": "removed 1 Silk Dress",
-            }
-        )
+    assert (item.size, item.display_name, item.unit_price) == (
+        "M",
+        "Travel Pant",
+        Money(amount=49.9),
     )
-
-    result = remove_cart_item(
-        RemoveCartItemInput(
-            user_id="42",
-            cart_line_id="line-17",
-            product_id="prod_123",
-            display_name="Silk Dress",
-            quantity=1,
-            idempotency_key="cart-remove-1",
-        ),
-        "http://memory-retriever:8011",
-        session=session,
-    )
-
-    assert result.ok is True
-    assert session.calls[0]["url"] == "http://memory-retriever:8011/user/42/cart/remove"
-    assert session.calls[0]["json"] == {
-        "cart_line_id": "line-17",
-        "amount": 1,
-        "idempotency_key": "cart-remove-1",
-    }
-    assert result.changed_line.cart_line_id == "line-17"
-    assert result.changed_line.product_id == "prod_123"
-    assert result.message == "removed 1 Silk Dress"
-    assert result.meta.idempotency_key == "cart-remove-1"
 
 
 def test_update_cart_item_sets_quantity_in_one_request() -> None:
@@ -647,6 +632,24 @@ def test_update_cart_item_returns_nonretryable_error_for_client_failure() -> Non
     assert result.error.message == "Cart quantity update was rejected."
     assert result.error.retryable is False
     assert result.error.details == {"status_code": 422}
+
+
+def test_update_cart_item_names_a_reused_idempotency_key() -> None:
+    """Its own code, so a caller past the gateway can still answer 409."""
+    result = update_cart_item(
+        UpdateCartItemInput(
+            user_id="42",
+            cart_line_id="17",
+            quantity=4,
+            idempotency_key="cart-update-reused",
+        ),
+        "http://memory-retriever:8011",
+        session=FakeSession(FakeResponse({}, status_code=409)),
+    )
+
+    assert result.ok is False
+    assert result.error.code == "idempotency_conflict"
+    assert result.error.retryable is False
 
 
 def test_update_cart_item_returns_retryable_error_for_server_failure() -> None:

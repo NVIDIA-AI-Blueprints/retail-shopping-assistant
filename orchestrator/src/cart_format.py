@@ -94,21 +94,6 @@ def _format_cart_lines(cart: Cart | CommerceCart) -> str:
 _format_cart = _format_cart_lines
 
 
-def _format_cart_remove_result(
-    result: CartMutationResult,
-    *,
-    fallback: str,
-) -> str:
-    if not result.ok:
-        return result.error.message if result.error else "Cart remove failed."
-    message = result.message or fallback
-    if result.cart is not None:
-        return "\n".join(
-            [message, "Current cart:", _format_cart_lines(result.cart)]
-        )
-    return message
-
-
 def _format_update_cart_result(
     result: CartMutationResult,
     cart: Cart | CommerceCart | None = None,
@@ -135,25 +120,12 @@ def _format_size_change_result(
     to_size: str,
     quantity: int,
     cart: Cart | CommerceCart | None,
-    old_line_removed: bool,
-    old_line_id: str,
 ) -> str:
-    """Report a size change, or that the old line is still there and how to finish."""
-
     held = from_size or "onesize"
-    if old_line_removed:
-        lines = [
-            f"CART SIZE CHANGED: {display_name} is now qty {quantity}, size "
-            f"{to_size}. The size {held} line was removed."
-        ]
-    else:
-        lines = [
-            f"CART SIZE PARTIALLY CHANGED: size {to_size} was added for "
-            f"{display_name}, but the size {held} line could not be removed, "
-            "so the cart holds both. Remove it with remove_cart_item_tool "
-            f"using CART_LINE_ID {old_line_id}. Tell the shopper what the "
-            "cart actually holds, not what was asked for."
-        ]
+    lines = [
+        f"CART SIZE CHANGED: {display_name} is now qty {quantity}, size "
+        f"{to_size}. The size {held} line was removed."
+    ]
     if cart is not None:
         lines.append(_format_cart_lines(cart))
     return "\n".join(lines)

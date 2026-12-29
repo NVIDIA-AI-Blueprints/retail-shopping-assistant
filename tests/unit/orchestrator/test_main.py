@@ -68,6 +68,7 @@ from shared.commerce_contracts import (
     SearchCatalogResult,
 )
 
+from .fake_cart_service import FakeCartService
 from .tool_evidence_fixtures import (
     detail_artifact,
     product,
@@ -708,10 +709,8 @@ class TestRequestIdentity:
         )
 
     def test_cart_scope_can_survive_across_conversations(self) -> None:
-        from orchestrator.src.runtime.identity import (
-            cart_user_id_for,
-            create_request_identity,
-        )
+        from orchestrator.src.runtime.identity import create_request_identity
+        from shared.commerce_tools import cart_user_id_for
 
         first = create_request_identity(
             conversation_id="conversation-a",
@@ -859,16 +858,6 @@ class TestStorePolicyPath:
 
 
 class TestCartFormatting:
-    def test_remove_result_preserves_existing_message_shape(self) -> None:
-        from orchestrator.src.cart_format import _format_cart_remove_result
-
-        formatted = _format_cart_remove_result(
-            CartMutationResult(ok=True, message="Removed from cart."),
-            fallback="Removed one item from cart.",
-        )
-
-        assert formatted == "Removed from cart."
-
     def test_update_result_formats_shared_cart_lines(self) -> None:
         from orchestrator.src.cart_format import _format_update_cart_result
 
@@ -3175,19 +3164,20 @@ class TestDeepAgentsRuntimeRefs:
 
         update_requests = []
 
-        def fake_update_cart_item(request, memory_port):
-            update_requests.append((request, memory_port))
-            return CartMutationResult(
-                ok=True,
-                changed_line=CartLine(
-                    cart_line_id=request.cart_line_id,
-                    product_id="prod_123",
-                    display_name="Silk Dress",
-                    quantity=request.quantity,
-                ),
-            )
+        class RecordingCartService:
+            def set_quantity(self, _cart_user_id, *, cart_line_id, quantity, idempotency_key):
+                update_requests.append(quantity)
+                return CartMutationResult(
+                    ok=True,
+                    changed_line=CartLine(
+                        cart_line_id=cart_line_id,
+                        product_id="prod_123",
+                        display_name="Silk Dress",
+                        quantity=quantity,
+                    ),
+                )
 
-        monkeypatch.setattr(cart_ops_mod, "update_cart_item", fake_update_cart_item)
+        runtime._cart_service = RecordingCartService()
         monkeypatch.setattr(
             runtime,
             "_read_cart",
@@ -3213,7 +3203,7 @@ class TestDeepAgentsRuntimeRefs:
         assert update_response.startswith("CART UPDATED")
         assert "Silk Dress → qty 2" in update_response
         assert "CART_LINE_ID: Silk Dress" in update_response
-        assert update_requests[0][0].quantity == 2
+        assert update_requests == [2]
 
         # Deleting is a different intent from setting a quantity. Asked for a
         # size 8 against a line added as a size 2, the model reached for
@@ -3232,7 +3222,6 @@ class TestDeepAgentsRuntimeRefs:
         assert "send the new size in `size`" in zero_response
         # and nothing was sent to the cart service
         assert len(update_requests) == calls_before_zero
-        assert update_requests[0][1] == base_config.memory_port
 
     def test_shopper_agent_tool_registry_matches_registered_tool_names(self) -> None:
         registry_path = (
@@ -3544,7 +3533,6 @@ class TestDeepAgentsRuntimeRefs:
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         from orchestrator.src.runtime import runtime as runtime_mod
-        from orchestrator.src.tools import cart as cart_ops_mod
         runtime = runtime_mod.DeepAgentsRuntime(base_config)
         identity = identity_mod.RequestIdentity(
             session_id="session-a",
@@ -3559,8 +3547,9 @@ class TestDeepAgentsRuntimeRefs:
         async def fake_analyze(state):
             return ""
 
-        def fake_add_cart_item(request, memory_port):
-            raise AssertionError("cart mutation must happen through agent tool calls")
+        class RefusingCartService:
+            def add(self, *_args, **_kwargs):
+                raise AssertionError("cart mutation must happen through agent tool calls")
 
         class FakeAgent:
             async def ainvoke(self, payload, config):
@@ -3589,7 +3578,7 @@ class TestDeepAgentsRuntimeRefs:
         monkeypatch.setattr(runtime._media_perception, "analyze", fake_analyze)
         _install_conversation_memory_stub(runtime)
         monkeypatch.setattr(runtime, "_create_agent", fake_create_agent)
-        monkeypatch.setattr(cart_ops_mod, "add_cart_item", fake_add_cart_item)
+        runtime._cart_service = RefusingCartService()
 
         state = State(
             user_id=111,
@@ -6382,15 +6371,11 @@ class TestDeepAgentsRuntimeRefs:
                 ),
             ),
         )
-        added: list[Any] = []
-        monkeypatch.setattr(
-            cart_ops_mod,
-            "add_cart_item",
-            lambda request, memory_port: added.append(request)
-            or CartMutationResult(ok=True, message="ok"),
-        )
+        cart_service = FakeCartService()
+        added = cart_service.adds
 
         runtime = runtime_mod.DeepAgentsRuntime(base_config)
+        runtime._cart_service = cart_service
         runtime._read_cart = lambda user_id: Cart(contents=[])
         runtime._catalog_capabilities = SimpleNamespace(
             get=lambda **_: CatalogCapabilities(
@@ -6443,7 +6428,7 @@ class TestDeepAgentsRuntimeRefs:
         # refusal could not tell a good reading from a bad one anyway. The
         # cart is on screen and a wrong line is one click away; an unspoken
         # choice is what could not be undone.
-        assert [item.display_name for item in added] == ["Belle Noir Satin Gown"]
+        assert [item.product_id for item in added] == ["prod_gown"]
 
     # "display_name" is a call that also gave a turn and category that fit
     # something shown: only the name missed, and the name is the shopper's.
@@ -6525,13 +6510,7 @@ class TestDeepAgentsRuntimeRefs:
 
         monkeypatch.setattr(catalog_tools, "execute_catalog_search", fake_execute)
 
-        added = []
-        monkeypatch.setattr(
-            cart_ops_mod,
-            "add_cart_item",
-            lambda request, memory_port: added.append(request)
-            or CartMutationResult(ok=True, message="ok"),
-        )
+        cart_service = FakeCartService()
         monkeypatch.setattr(
             catalog_tools,
             "get_product_details",
@@ -6550,6 +6529,7 @@ class TestDeepAgentsRuntimeRefs:
         )
 
         runtime = runtime_mod.DeepAgentsRuntime(base_config)
+        runtime._cart_service = cart_service
         runtime._read_cart = lambda user_id: Cart(contents=[])
         runtime._catalog_capabilities = SimpleNamespace(
             get=lambda **_: CatalogCapabilities(
@@ -7119,11 +7099,8 @@ class TestDeepAgentsRuntimeRefs:
             captured.update(kwargs)
             return SimpleNamespace()
 
-        added = []
-
-        def fake_add_cart_item(request, memory_port):
-            added.append(request)
-            return CartMutationResult(ok=True, message="memory service message")
+        cart_service = FakeCartService()
+        added = cart_service.adds
 
         deepagents_mod.GeneralPurposeSubagentProfile = FakeProfile
         deepagents_mod.HarnessProfile = FakeProfile
@@ -7135,9 +7112,9 @@ class TestDeepAgentsRuntimeRefs:
         monkeypatch.setitem(sys.modules, "deepagents", deepagents_mod)
         monkeypatch.setitem(sys.modules, "langchain_core.tools", tools_mod)
         monkeypatch.setitem(sys.modules, "langchain_openai", openai_mod)
-        monkeypatch.setattr(cart_ops_mod, "add_cart_item", fake_add_cart_item)
 
         runtime = runtime_mod.DeepAgentsRuntime(base_config)
+        runtime._cart_service = cart_service
         runtime._catalog_capabilities = SimpleNamespace(
             get=lambda **_: CatalogCapabilities(
                 catalog_id="fashion",

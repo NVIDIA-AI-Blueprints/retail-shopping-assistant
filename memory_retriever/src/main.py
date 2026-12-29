@@ -7,10 +7,12 @@ from contextlib import asynccontextmanager
 
 import anyio.to_thread
 from fastapi import Depends, FastAPI, HTTPException
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
+from shared.commerce_contracts import AddCartItemInput, AddCatalogItemInput, CommerceError
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 
+from .catalog_check import CatalogUnavailable, vet_add, vet_resize
 from .conversations import create_conversation_router, sweep_abandoned_turns
 from .database import (
     DATABASE_URL,
@@ -69,24 +71,45 @@ def _sweep_abandoned_turns(
     )
 
 
-class ItemUpdate(BaseModel):
-    item: str
-    amount: int = Field(gt=0)
-    price: float | None = None
-    product_id: str = Field(..., min_length=1)
-    idempotency_key: str = Field(..., min_length=1)
-    #: None for one-size goods. Reaches both the merge key and the idempotency
-    #: digest below, because two sizes of one product are two different things
-    #: a shopper owns and two different mutations.
-    size: str | None = Field(default=None, max_length=32)
-
-class CartRemoveUpdate(BaseModel):
-    amount: int = Field(gt=0)
-    cart_line_id: str = Field(..., min_length=1)
-    idempotency_key: str = Field(..., min_length=1)
 
 class CartQuantityUpdate(BaseModel):
     quantity: int = Field(ge=0)
+    idempotency_key: str = Field(..., min_length=1)
+
+MAX_ITEMS = 10
+
+class CartItemRequest(BaseModel):
+    """A product, size and quantity: the catalog supplies the name and price."""
+
+    product_id: str = Field(..., min_length=1)
+    quantity: int = Field(default=1, ge=1)
+    size: str | None = Field(default=None, max_length=32)
+
+class CartItemsAdd(BaseModel):
+    items: list[CartItemRequest] = Field(..., min_length=1, max_length=MAX_ITEMS)
+    idempotency_key: str = Field(..., min_length=1)
+
+class CartLineRemoval(BaseModel):
+    cart_line_id: str = Field(..., min_length=1)
+    #: The whole line if left out; more than the line holds removes the line.
+    quantity: int | None = Field(default=None, ge=1)
+
+class CartLinesRemove(BaseModel):
+    lines: list[CartLineRemoval] = Field(..., min_length=1, max_length=MAX_ITEMS)
+    idempotency_key: str = Field(..., min_length=1)
+
+    @field_validator("lines")
+    @classmethod
+    def _each_line_once(cls, lines: list[CartLineRemoval]) -> list[CartLineRemoval]:
+        ids = [line.cart_line_id for line in lines]
+        if len(set(ids)) != len(ids):
+            raise ValueError("name each cart line once")
+        return lines
+
+class CartSizeChange(BaseModel):
+    size: str = Field(..., min_length=1, max_length=32)
+    #: The line's quantity if left out.
+    quantity: int | None = Field(default=None, ge=1)
     idempotency_key: str = Field(..., min_length=1)
 
 def _match_threadpool_to_the_connection_pool() -> None:
@@ -145,6 +168,20 @@ def _lock_cart(db, user_id: int) -> None:
 
 
 def _replay_cart_mutation(
+    db,
+    user_id: int,
+    idempotency_key: str,
+    operation: str,
+    stable_target_id: str,
+    canonical_digest: str,
+) -> dict | None:
+    """The first answer to this key, under the cart lock; 409 if it was another change."""
+    return _recorded_answer(
+        db, user_id, idempotency_key, operation, stable_target_id, canonical_digest
+    )
+
+
+def _recorded_answer(
     db,
     user_id: int,
     idempotency_key: str,
@@ -238,127 +275,65 @@ def report_cart(user_id: int, db=Depends(get_db)):
             "cart": [_cart_item_dict(item) for item in cart_items]
         }
 
-@app.post("/user/{user_id}/cart/add")
-def add_to_cart(
-    user_id: int,
-    item_update: ItemUpdate,
-    db=Depends(get_db),
-):
-    item = item_update.item
-    amount = item_update.amount
-    price = item_update.price
-    stable_target_id = item_update.product_id
-    size = item_update.size
-    canonical_digest = cart_mutation_digest(
-        "add",
-        stable_target_id,
-        # Size belongs in the digest, or adding a 6 and then an 8 replays as
-        # one mutation and the second silently vanishes.
-        {"amount": amount, "item": item, "price": price, "size": size},
-    )
-    try:
-        _lock_cart(db, user_id)
-        replay = _replay_cart_mutation(
-            db,
-            user_id,
-            item_update.idempotency_key,
-            "add",
-            stable_target_id,
-            canonical_digest,
-        )
-        if replay is not None:
-            return replay
-        cart_item = _cart_item_for_add(db, user_id, item_update.product_id, size)
-        if cart_item:
-            cart_item.amount += amount
-            if price is not None:
-                cart_item.price = price
-        else:
-            cart_item = CartItem(
-                user_id=user_id,
-                product_id=item_update.product_id,
-                item=item,
-                amount=amount,
-                price=price,
-                size=size,
-            )
-            db.add(cart_item)
-        db.flush()
-        response = {
-            "user_id": user_id,
-            "cart_line": _cart_item_dict(cart_item),
-            "message": (
-                f"In response to the user's request, I have added {amount} "
-                f"of '{item}' to their cart."
-            ),
-        }
-        return _commit_cart_mutation(
-            db,
-            user_id=user_id,
-            idempotency_key=item_update.idempotency_key,
-            operation="add",
-            stable_target_id=stable_target_id,
-            canonical_digest=canonical_digest,
-            response=response,
-        )
-    except Exception:
-        db.rollback()
-        raise
+@app.post("/user/{user_id}/cart/items/remove")
+def remove_cart_lines(user_id: int, request: CartLinesRemove, db=Depends(get_db)):
+    """Remove from every line named, or from none.
 
-@app.post("/user/{user_id}/cart/remove")
-def remove_cart(
-    user_id: int,
-    item_update: CartRemoveUpdate,
-    db=Depends(get_db),
-):
-    amount = item_update.amount
-    stable_target_id = item_update.cart_line_id
-    canonical_digest = cart_mutation_digest(
-        "remove",
-        stable_target_id,
-        {"amount": amount},
-    )
+    A line the cart does not hold refuses the whole request with a 404 that
+    names the missing lines.
+    """
+
+    key = request.idempotency_key
+    lines = [line.model_dump() for line in request.lines]
+    digest = cart_mutation_digest("remove_lines", "lines", {"lines": lines})
     try:
         _lock_cart(db, user_id)
-        replay = _replay_cart_mutation(
-            db,
-            user_id,
-            item_update.idempotency_key,
-            "remove",
-            stable_target_id,
-            canonical_digest,
-        )
+        replay = _replay_cart_mutation(db, user_id, key, "remove_lines", "lines", digest)
         if replay is not None:
             return replay
-        cart_item = db.query(CartItem).filter(
-            CartItem.user_id == user_id,
-            CartItem.cart_line_id == item_update.cart_line_id,
-        ).first()
-        if not cart_item:
-            raise HTTPException(status_code=404, detail="Item not in cart")
-        item = cart_item.item
-        remaining = max(0, cart_item.amount - amount)
-        cart_line = _cart_item_dict(cart_item)
-        cart_line["amount"] = remaining
-        if remaining == 0:
-            db.delete(cart_item)
-        else:
-            cart_item.amount = remaining
+        ids = [line.cart_line_id for line in request.lines]
+        held = {
+            row.cart_line_id: row
+            for row in db.query(CartItem).filter(
+                CartItem.user_id == user_id, CartItem.cart_line_id.in_(ids)
+            )
+        }
+        missing = [line_id for line_id in ids if line_id not in held]
+        if missing:
+            raise HTTPException(
+                status_code=404,
+                detail={
+                    "error": "cart_line_not_found",
+                    "message": "Nothing was removed: the cart does not hold every line named.",
+                    "cart_line_ids": missing,
+                },
+            )
+        changed = []
+        removed = []
+        for line in request.lines:
+            row = held[line.cart_line_id]
+            taken = min(row.amount, line.quantity or row.amount)
+            remaining = row.amount - taken
+            cart_line = _cart_item_dict(row)
+            cart_line["amount"] = remaining
+            changed.append(cart_line)
+            removed.append(f"{taken} of '{row.item}'")
+            if remaining == 0:
+                db.delete(row)
+            else:
+                row.amount = remaining
         response = {
             "user_id": user_id,
-            "cart_line": cart_line,
-            "message": (
-                f"In response to the user's request, I have removed {amount} "
-                f"of '{item}' from cart."
-            ),
+            "cart_lines": changed,
+            "message": "Removed " + ", ".join(removed),
         }
         return _commit_cart_mutation(
             db,
             user_id=user_id,
-            idempotency_key=item_update.idempotency_key,
-            operation="remove",
-            stable_target_id=stable_target_id,
-            canonical_digest=canonical_digest,
+            idempotency_key=key,
+            operation="remove_lines",
+            stable_target_id="lines",
+            canonical_digest=digest,
             response=response,
         )
     except Exception:
@@ -419,6 +394,195 @@ def update_cart_quantity(
     except Exception:
         db.rollback()
         raise
+
+def _catalog_unavailable(exc: CatalogUnavailable) -> HTTPException:
+    return HTTPException(
+        status_code=503,
+        detail={"error": "catalog_unavailable", "message": f"The catalog could not answer: {exc}"},
+    )
+
+
+def _refused(refused: list[dict]) -> HTTPException:
+    return HTTPException(
+        status_code=422,
+        detail={
+            "error": "refused",
+            "message": "Nothing was added: the catalog does not allow every item.",
+            "refused": refused,
+        },
+    )
+
+
+def _refusal(error: CommerceError) -> dict:
+    sizes = error.details.get("sizes")
+    return {"error": error.code, "message": error.message, **({"sizes": sizes} if sizes else {})}
+
+
+def _put_line(db, user_id: int, item: AddCartItemInput) -> CartItem:
+    """Merge into the line of this product and size, or start one, at the catalog's price."""
+    price = item.unit_price.amount if item.unit_price else None
+    line = _cart_item_for_add(db, user_id, item.product_id, item.size)
+    if line:
+        line.amount += item.quantity
+        line.price = price
+    else:
+        line = CartItem(
+            user_id=user_id,
+            product_id=item.product_id,
+            item=item.display_name,
+            amount=item.quantity,
+            price=price,
+            size=item.size,
+        )
+        db.add(line)
+    db.flush()
+    return line
+
+
+@app.post("/user/{user_id}/cart/items")
+def add_cart_items(user_id: int, request: CartItemsAdd, db=Depends(get_db)):
+    """Add every item or none, each checked against the catalog.
+
+    A product the catalog does not have, has no price for, does not sell in
+    the size asked, or marks out of stock refuses the whole request with a 422
+    that lists each refused item. Adding a product and size the cart holds adds
+    to that line.
+    """
+
+    key = request.idempotency_key
+    items = [item.model_dump() for item in request.items]
+    digest = cart_mutation_digest("add_items", "items", {"items": items})
+    # A retry answers as before without asking the catalog again; the lock
+    # below checks once more.
+    replay = _recorded_answer(db, user_id, key, "add_items", "items", digest)
+    if replay is not None:
+        return replay
+
+    vetted: list[AddCartItemInput] = []
+    refused: list[dict] = []
+    try:
+        for index, item in enumerate(request.items):
+            result = vet_add(
+                AddCatalogItemInput(
+                    user_id=str(user_id),
+                    product_id=item.product_id,
+                    quantity=item.quantity,
+                    size=item.size,
+                    idempotency_key=f"{key}:{index}",
+                )
+            )
+            if isinstance(result, CommerceError):
+                refused.append({"index": index, "product_id": item.product_id, **_refusal(result)})
+            else:
+                vetted.append(result)
+    except CatalogUnavailable as exc:
+        raise _catalog_unavailable(exc) from None
+    if refused:
+        raise _refused(refused)
+
+    try:
+        _lock_cart(db, user_id)
+        replay = _replay_cart_mutation(db, user_id, key, "add_items", "items", digest)
+        if replay is not None:
+            return replay
+        lines = [_put_line(db, user_id, item) for item in vetted]
+        response = {
+            "user_id": user_id,
+            "cart_lines": [_cart_item_dict(line) for line in lines],
+            "message": "Added " + ", ".join(f"{i.quantity} of '{i.display_name}'" for i in vetted),
+        }
+        return _commit_cart_mutation(
+            db,
+            user_id=user_id,
+            idempotency_key=key,
+            operation="add_items",
+            stable_target_id="items",
+            canonical_digest=digest,
+            response=response,
+        )
+    except Exception:
+        db.rollback()
+        raise
+
+
+@app.put("/user/{user_id}/cart/{cart_line_id}/size")
+def change_cart_line_size(
+    user_id: int, cart_line_id: str, request: CartSizeChange, db=Depends(get_db)
+):
+    """Move a line to another size the catalog sells, in one step.
+
+    The new size merges into a line the cart already holds of it; the old line
+    goes. Both happen or neither does.
+    """
+
+    key = request.idempotency_key
+    digest = cart_mutation_digest(
+        "resize", cart_line_id, {"size": request.size, "quantity": request.quantity}
+    )
+    replay = _recorded_answer(db, user_id, key, "resize", cart_line_id, digest)
+    if replay is not None:
+        return replay
+    held = db.query(CartItem).filter(
+        CartItem.user_id == user_id, CartItem.cart_line_id == cart_line_id
+    ).first()
+    if held is None:
+        raise HTTPException(status_code=404, detail="Cart line not found")
+    try:
+        result = vet_resize(
+            AddCatalogItemInput(
+                user_id=str(user_id),
+                product_id=held.product_id,
+                quantity=request.quantity or held.amount,
+                size=request.size,
+                idempotency_key=key,
+            )
+        )
+    except CatalogUnavailable as exc:
+        raise _catalog_unavailable(exc) from None
+    if isinstance(result, CommerceError):
+        raise HTTPException(status_code=422, detail=_refusal(result))
+
+    try:
+        _lock_cart(db, user_id)
+        replay = _replay_cart_mutation(db, user_id, key, "resize", cart_line_id, digest)
+        if replay is not None:
+            return replay
+        held = (
+            db.query(CartItem)
+            .populate_existing()
+            .filter(CartItem.user_id == user_id, CartItem.cart_line_id == cart_line_id)
+            .first()
+        )
+        if held is None:
+            raise HTTPException(status_code=404, detail="Cart line not found")
+        quantity = request.quantity or held.amount
+        result = result.model_copy(update={"quantity": quantity})
+        if (held.size or "").casefold() == (result.size or "").casefold():
+            held.amount = quantity
+            line = held
+        else:
+            db.delete(held)
+            db.flush()
+            line = _put_line(db, user_id, result)
+        response = {
+            "user_id": user_id,
+            "cart_line": _cart_item_dict(line),
+            "replaced_cart_line_id": None if line is held else cart_line_id,
+            "message": f"Changed '{line.item}' to size {line.size}.",
+        }
+        return _commit_cart_mutation(
+            db,
+            user_id=user_id,
+            idempotency_key=key,
+            operation="resize",
+            stable_target_id=cart_line_id,
+            canonical_digest=digest,
+            response=response,
+        )
+    except Exception:
+        db.rollback()
+        raise
+
 
 @app.post("/user/{user_id}/clear")
 def clear_user(user_id: int, db=Depends(get_db)):

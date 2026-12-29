@@ -1295,6 +1295,66 @@ mutation replay rows, or the legacy user/context row.
 }
 ```
 
+### Memory Retriever cart writes
+
+The memory retriever is the store's cart service. The shopping assistant, the
+website, and the optional agent gateway all change a cart through it, so a
+product, size or price is checked in one place: callers send product IDs,
+and the name, price, sizes and stock come from the catalog retriever
+(`CATALOG_RETRIEVER_URL`). Every write takes an `idempotency_key`; repeating
+a key returns the first answer, and reusing it for a different change is a
+`409`.
+
+`POST /user/{user_id}/cart/items` adds up to 10 products, all or none. Adding a
+product and size the cart already holds adds to that line.
+
+```json
+{
+  "items": [
+    {"product_id": "prod_123", "quantity": 1, "size": "M"},
+    {"product_id": "prod_456"}
+  ],
+  "idempotency_key": "add-7f3c"
+}
+```
+
+If any item cannot be sold as asked, nothing is added and the response is
+`422`, listing each refused item with its `error` (`product_not_found`,
+`price_unavailable`, `out_of_stock`, `size_required`, `size_not_sold`) and,
+for size errors, the `sizes` the catalog sells:
+
+```json
+{
+  "detail": {
+    "error": "refused",
+    "message": "Nothing was added: the catalog does not allow every item.",
+    "refused": [
+      {"index": 0, "product_id": "prod_123", "error": "size_not_sold",
+       "message": "Choose one of the sizes of 'Travel Pant' sold: S, M.",
+       "sizes": ["S", "M"]}
+    ]
+  }
+}
+```
+
+`PUT /user/{user_id}/cart/{cart_line_id}/size` moves a line to another size in
+one step, merging into a line of that size if the cart holds one, with
+`{"size": "L", "quantity": 2, "idempotency_key": "..."}` (`quantity` defaults
+to the line's). It returns `404` for an unknown line and `422` with `error`,
+`message` and, where useful, `sizes` (adding `no_other_size` for a product
+sold in one size) when the catalog does not sell that size.
+
+Both return `503` with `error: "catalog_unavailable"` when the catalog cannot
+answer.
+
+`POST /user/{user_id}/cart/items/remove` removes from up to 10 lines, all or
+none, with `{"lines": [{"cart_line_id": "...", "quantity": 1}, {"cart_line_id":
+"..."}], "idempotency_key": "..."}`. A line without `quantity`, or with more
+than it holds, is removed whole. If any line is missing, nothing is removed and
+the response is `404` with `error: "cart_line_not_found"` and the missing
+`cart_line_ids`. `PUT /user/{user_id}/cart/{cart_line_id}/quantity` sets a
+line's quantity (`0` removes it). Neither changes a name or price.
+
 ### GET `/health`
 
 Health check endpoint to verify service status.
@@ -1356,11 +1416,15 @@ interface ErrorResponse {
 
 ## ⚡ Rate Limiting
 
-Currently, the API does not implement rate limiting. For production deployments, consider implementing rate limiting based on:
+The agent gateway, the only service meant to face outside callers, limits
+requests per caller each minute, with a smaller limit on messages to the
+assistant and a store-wide one on those messages. A caller past a limit gets
+`429` with `Retry-After` and `{"error": "rate_limited", "error_description":
+"..."}`. The limits and how a caller is told apart are in the
+[gateway README](../agent_gateway/README.md#rate-limits).
 
-- Requests per minute per user
-- Concurrent connections per user
-- Total requests per hour
+The internal services (orchestrator, catalog and cart services) have no limits
+of their own; keep them on the private network.
 
 ## 💡 Examples
 

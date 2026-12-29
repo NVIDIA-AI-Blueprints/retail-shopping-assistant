@@ -89,6 +89,9 @@ change the cart, and what the shopper is told afterwards.
 
 - Call `get_cart_tool` first for current `CART_LINE_ID` values. Never guess one
   from a product name.
+- Remove everything the shopper named in one `remove_cart_item_tool` call:
+  "remove both of those" is one call with both lines. Leave `quantity` out to
+  remove the whole line.
 - Another size of a product in the cart is a new line: "add it in a 10 too"
   adds a 10 and keeps the existing one. Never raise the existing line's
   quantity instead.

@@ -39,6 +39,7 @@ from typing import Any
 from openai import OpenAI
 from pydantic import BaseModel
 from shared.commerce_contracts import CatalogCapabilities, ProductSummary
+from shared.model_config import NO_THINKING
 
 logger = logging.getLogger(__name__)
 
@@ -560,7 +561,7 @@ class CatalogVocabularyJudge:
                 timeout=_TIMEOUT_SECONDS,
                 # No thinking. The question is a lookup against two word lists,
                 # and reasoning traces would be most of the completion.
-                extra_body={"chat_template_kwargs": {"enable_thinking": False}},
+                extra_body=NO_THINKING,
             )
             content = response.choices[0].message.content or ""
         except Exception as exc:  # noqa: BLE001 - the caller has a degraded rule.

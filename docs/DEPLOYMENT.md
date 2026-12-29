@@ -459,6 +459,31 @@ section lists what changes before shoppers can reach it and as traffic grows.
 - **Harden the images:** scan them for vulnerabilities, run as non-root, set
   resource limits and rebuild for security updates.
 
+### Open the Store to Personal Agents (Optional)
+
+The same deployment can also serve shoppers' personal agents, such as Muse and
+Gemini, beside the website. With the stack running, add the agent gateway:
+
+```bash
+docker compose -f docker-compose.yaml -f docker-compose-agents.yaml up -d --build --no-deps agent-gateway
+```
+
+One deployment then serves all three:
+
+| Who | Reaches | Through |
+| --- | --- | --- |
+| Website shoppers | The shopping assistant | nginx `:3000`, unchanged |
+| Muse | The shopping assistant in conversation, and the store tools | The gateway: `/.well-known/poppy.json`, `/poppy/`, `/mcp`, `/cart/` |
+| Gemini | The store tools | The gateway: `/mcp`, `/cart/` |
+
+All three share the catalog, the cart service and its rules. The gateway needs
+`PUBLIC_BASE_URL` and `POPPY_ID_SECRET`, and Muse needs `ALLOWED_AGENTS`. The
+TLS proxy sends the gateway's paths to `:8020` and everything else to `:3000`.
+Turn guardrails on for a public store. The
+[agent gateway README](../agent_gateway/README.md#turning-it-on) has the
+commands and every setting, and [Personal Agents](PERSONAL_AGENTS.md) explains
+both paths.
+
 ### Host the Models
 
 Hosted endpoints suit development. For production traffic, data residency or

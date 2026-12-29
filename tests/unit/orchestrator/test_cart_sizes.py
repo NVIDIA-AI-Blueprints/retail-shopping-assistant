@@ -98,7 +98,7 @@ def test_the_size_survives_reading_the_cart_back() -> None:
     and every layer above dropped it.
     """
 
-    from orchestrator.src.commerce_tools import _cart_line_from_memory_item
+    from shared.commerce_tools import _cart_line_from_memory_item
 
     line = _cart_line_from_memory_item(
         {

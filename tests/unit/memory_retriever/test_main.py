@@ -27,7 +27,20 @@ from sqlalchemy import create_engine, text
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import QueuePool, StaticPool
 
+from .catalog_stub import Catalog, add_line, install
+
 REPO_ROOT = Path(__file__).resolve().parents[3]
+
+
+_catalog: Catalog
+
+
+@pytest.fixture(autouse=True)
+def catalog(monkeypatch: pytest.MonkeyPatch) -> Catalog:
+    """The catalog the cart reads names and prices from."""
+    global _catalog
+    _catalog = install(monkeypatch)
+    return _catalog
 
 
 @pytest.fixture
@@ -82,7 +95,7 @@ def _add_cart(
     }
     if price is not None:
         payload["price"] = price
-    return client.post(f"/user/{user_id}/cart/add", json=payload)
+    return add_line(client, _catalog, user_id, payload)
 
 
 def _remove_cart(
@@ -98,10 +111,9 @@ def _remove_cart(
     ]
     cart_line_id = matches[0]["cart_line_id"] if matches else "missing-line"
     return client.post(
-        f"/user/{user_id}/cart/remove",
+        f"/user/{user_id}/cart/items/remove",
         json={
-            "cart_line_id": cart_line_id,
-            "amount": amount,
+            "lines": [{"cart_line_id": cart_line_id, "quantity": amount}],
             "idempotency_key": f"test-remove-{next(_mutation_sequence)}",
         },
     )
@@ -205,7 +217,7 @@ class TestCartFlows:
     def test_add_single_item(self, client: TestClient) -> None:
         response = _add_cart(client, 1, "Silk Dress", 1, price=49.99)
         assert response.status_code == 200
-        assert "added 1" in response.json()["message"]
+        assert "Added 1 of 'Silk Dress'" in response.json()["message"]
 
         cart_line = client.get("/user/1/cart").json()["cart"][0]
         assert len(cart_line["cart_line_id"]) == 32
@@ -245,8 +257,8 @@ class TestCartFlows:
             "idempotency_key": "add-silk-once",
         }
 
-        first = client.post("/user/1/cart/add", json=payload)
-        replay = client.post("/user/1/cart/add", json=payload)
+        first = add_line(client, _catalog, 1, payload)
+        replay = add_line(client, _catalog, 1, payload)
 
         assert replay.json() == first.json()
         cart = client.get("/user/1/cart").json()["cart"]
@@ -296,13 +308,12 @@ class TestCartFlows:
             "cart_line_id"
         ]
         payload = {
-            "cart_line_id": cart_line_id,
-            "amount": 1,
+            "lines": [{"cart_line_id": cart_line_id, "quantity": 1}],
             "idempotency_key": "remove-silk-once",
         }
 
-        first = client.post("/user/1/cart/remove", json=payload)
-        replay = client.post("/user/1/cart/remove", json=payload)
+        first = client.post("/user/1/cart/items/remove", json=payload)
+        replay = client.post("/user/1/cart/items/remove", json=payload)
 
         assert replay.json() == first.json()
         cart = client.get("/user/1/cart").json()["cart"]
@@ -312,18 +323,14 @@ class TestCartFlows:
         self,
         client: TestClient,
     ) -> None:
-        first = client.post(
-            "/user/1/cart/add",
-            json={
+        first = add_line(client, _catalog, 1, {
                 "product_id": "prod_silk_dress",
                 "item": "Silk Dress",
                 "amount": 1,
                 "idempotency_key": "shared-add-key",
             },
         )
-        conflict = client.post(
-            "/user/1/cart/add",
-            json={
+        conflict = add_line(client, _catalog, 1, {
                 "product_id": "prod_leather_bag",
                 "item": "Leather Bag",
                 "amount": 1,
@@ -342,9 +349,7 @@ class TestCartFlows:
         client: TestClient,
     ) -> None:
         for product_id in ("prod_silk_one", "prod_silk_two"):
-            client.post(
-                "/user/1/cart/add",
-                json={
+            add_line(client, _catalog, 1, {
                     "product_id": product_id,
                     "item": "Silk Dress",
                     "amount": 1,
@@ -354,10 +359,9 @@ class TestCartFlows:
         cart = client.get("/user/1/cart").json()["cart"]
 
         response = client.post(
-            "/user/1/cart/remove",
+            "/user/1/cart/items/remove",
             json={
-                "cart_line_id": cart[0]["cart_line_id"],
-                "amount": 1,
+                "lines": [{"cart_line_id": cart[0]["cart_line_id"], "quantity": 1}],
                 "idempotency_key": "remove-first-silk",
             },
         )
@@ -374,15 +378,63 @@ class TestCartFlows:
 
     def test_remove_unknown_line_returns_404(self, client: TestClient) -> None:
         response = client.post(
-            "/user/1/cart/remove",
+            "/user/1/cart/items/remove",
             json={
-                "cart_line_id": "missing-line",
-                "amount": 1,
+                "lines": [{"cart_line_id": "missing-line"}],
                 "idempotency_key": "remove-missing-line",
             },
         )
         assert response.status_code == 404
-        assert response.json()["detail"] == "Item not in cart"
+        assert response.json()["detail"]["error"] == "cart_line_not_found"
+        assert response.json()["detail"]["cart_line_ids"] == ["missing-line"]
+
+    def test_remove_takes_several_lines_in_one_request(self, client: TestClient) -> None:
+        _add_cart(client, 1, "Jade Tote", 1, product_id="prod_jade")
+        _add_cart(client, 1, "Ombre Tote", 2, product_id="prod_ombre")
+        cart = client.get("/user/1/cart").json()["cart"]
+
+        response = client.post(
+            "/user/1/cart/items/remove",
+            json={
+                "lines": [{"cart_line_id": line["cart_line_id"]} for line in cart],
+                "idempotency_key": "remove-both",
+            },
+        )
+
+        assert response.status_code == 200
+        assert [line["amount"] for line in response.json()["cart_lines"]] == [0, 0]
+        assert response.json()["message"] == "Removed 1 of 'Jade Tote', 2 of 'Ombre Tote'"
+        assert client.get("/user/1/cart").json()["cart"] == []
+
+    def test_remove_with_one_unknown_line_removes_nothing(self, client: TestClient) -> None:
+        _add_cart(client, 1, "Jade Tote", 1, product_id="prod_jade")
+        before = client.get("/user/1/cart").json()["cart"]
+
+        response = client.post(
+            "/user/1/cart/items/remove",
+            json={
+                "lines": [
+                    {"cart_line_id": before[0]["cart_line_id"]},
+                    {"cart_line_id": "missing-line"},
+                ],
+                "idempotency_key": "remove-one-missing",
+            },
+        )
+
+        assert response.status_code == 404
+        assert response.json()["detail"]["cart_line_ids"] == ["missing-line"]
+        assert client.get("/user/1/cart").json()["cart"] == before
+
+    def test_remove_names_each_line_once(self, client: TestClient) -> None:
+        response = client.post(
+            "/user/1/cart/items/remove",
+            json={
+                "lines": [{"cart_line_id": "line-1"}, {"cart_line_id": "line-1"}],
+                "idempotency_key": "remove-twice",
+            },
+        )
+
+        assert response.status_code == 422
 
     def test_update_quantity_sets_absolute_amount(self, client: TestClient) -> None:
         _add_cart(client, 1, "Silk Dress", 2, price=49.99)
@@ -609,18 +661,16 @@ class TestCartFlows:
             _add_cart(client, 1, "Silk Dress", 1, price=49.99)
         before = client.get("/user/1/cart").json()["cart"]
         if operation == "add":
-            path = "/user/1/cart/add"
+            _catalog.stock("prod_silk_dress", "Silk Dress", None, None)
+            path = "/user/1/cart/items"
             payload = {
-                "product_id": "prod_silk_dress",
-                "item": "Silk Dress",
-                "amount": 1,
+                "items": [{"product_id": "prod_silk_dress"}],
                 "idempotency_key": "rollback-add",
             }
         else:
-            path = "/user/1/cart/remove"
+            path = "/user/1/cart/items/remove"
             payload = {
-                "cart_line_id": before[0]["cart_line_id"],
-                "amount": 1,
+                "lines": [{"cart_line_id": before[0]["cart_line_id"], "quantity": 1}],
                 "idempotency_key": "rollback-remove",
             }
 
@@ -660,17 +710,14 @@ class TestCartFlows:
     def test_validation_error_on_missing_required_fields(
         self, client: TestClient
     ) -> None:
-        response = client.post(
-            "/user/1/cart/add",
-            json={"amount": 1},
-        )
+        response = client.post("/user/1/cart/items", json={"amount": 1})
         assert response.status_code == 422
 
     @pytest.mark.parametrize(
         "path,payload",
         [
-            ("/user/1/cart/add", {"item": "Silk Dress", "amount": 1}),
-            ("/user/1/cart/remove", {"cart_line_id": "line-1", "amount": 1}),
+            ("/user/1/cart/items", {"items": [{"product_id": "prod_silk_dress"}]}),
+            ("/user/1/cart/items/remove", {"lines": [{"cart_line_id": "line-1"}]}),
         ],
     )
     def test_mutations_require_idempotency_keys(

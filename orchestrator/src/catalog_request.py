@@ -21,9 +21,9 @@ from shared.commerce_contracts import (
     SearchCatalogInput,
     SearchCatalogResult,
 )
+from shared.commerce_tools import search_catalog
 
 from .catalog_capabilities import effective_filter_capabilities
-from .commerce_tools import search_catalog
 
 # Pure catalog search execution for structured search plans.
 

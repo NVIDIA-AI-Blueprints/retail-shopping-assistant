@@ -530,26 +530,57 @@
    }
   },
   {
-   "description": "Remove a cart line. Use ONLY on explicit shopper intent to remove\n            an item. Requires CART_LINE_ID from get_cart_tool \u2014 do not guess.\n            Use update_cart_items_tool to change quantity instead of removing\n            and re-adding.",
+   "description": "Remove cart lines. Use ONLY on explicit shopper intent to remove\n            items. Requires CART_LINE_ID values from get_cart_tool \u2014 do not guess.\n            Call once with every line the shopper asked to remove, not once per\n            line; it removes all of them or none. Use update_cart_items_tool to\n            change quantity instead of removing and re-adding.",
    "handles_validation_error": true,
    "name": "remove_cart_item_tool",
    "response_format": "content_and_artifact",
    "return_direct": false,
    "schema": {
-    "description": "Remove a cart line. Use ONLY on explicit shopper intent to remove\nan item. Requires CART_LINE_ID from get_cart_tool \u2014 do not guess.\nUse update_cart_items_tool to change quantity instead of removing\nand re-adding.",
+    "$defs": {
+     "_RemoveCartLineInput": {
+      "properties": {
+       "cart_line_id": {
+        "description": "CART_LINE_ID from get_cart_tool. Not the product name.",
+        "title": "Cart Line Id",
+        "type": "string"
+       },
+       "quantity": {
+        "anyOf": [
+         {
+          "minimum": 1,
+          "type": "integer"
+         },
+         {
+          "type": "null"
+         }
+        ],
+        "default": null,
+        "description": "How many to take off the line. Leave out to remove the whole line.",
+        "title": "Quantity"
+       }
+      },
+      "required": [
+       "cart_line_id"
+      ],
+      "title": "_RemoveCartLineInput",
+      "type": "object"
+     }
+    },
+    "description": "Remove cart lines. Use ONLY on explicit shopper intent to remove\nitems. Requires CART_LINE_ID values from get_cart_tool \u2014 do not guess.\nCall once with every line the shopper asked to remove, not once per\nline; it removes all of them or none. Use update_cart_items_tool to\nchange quantity instead of removing and re-adding.",
     "properties": {
-     "cart_line_id": {
-      "title": "Cart Line Id",
-      "type": "string"
-     },
-     "quantity": {
-      "default": 1,
-      "title": "Quantity",
-      "type": "integer"
+     "lines": {
+      "description": "Every line the shopper asked to remove.",
+      "items": {
+       "$ref": "#/$defs/_RemoveCartLineInput"
+      },
+      "maxItems": 10,
+      "minItems": 1,
+      "title": "Lines",
+      "type": "array"
      }
     },
     "required": [
-     "cart_line_id"
+     "lines"
     ],
     "title": "remove_cart_item_tool",
     "type": "object"

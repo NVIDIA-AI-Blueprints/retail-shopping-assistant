@@ -31,6 +31,7 @@ from pydantic import (
 from shared.commerce_contracts import (
     CatalogCapabilities,
 )
+from shared.commerce_tools import ONE_SIZE
 
 from .agenttypes import State
 from .catalog_format import (
@@ -80,7 +81,7 @@ from .lexical_provenance import (
     _resolved_agent_selected_product_type,
     _shopper_stated_product_scope,
 )
-from .product_records import _ONE_SIZE, _append_product_results, _search_product_record
+from .product_records import _append_product_results, _search_product_record
 from .runtime.control_signals import (
     NOT_CARRIED_KEY,
     REJECTIONS_KEY,
@@ -1144,7 +1145,7 @@ def _size_that_cannot_apply(
     if asked is None:
         return ""
     wanted = _filter_values(asked)
-    if not wanted or {value.casefold() for value in wanted} == {_ONE_SIZE}:
+    if not wanted or {value.casefold() for value in wanted} == {ONE_SIZE}:
         return ""
 
     advertised = {

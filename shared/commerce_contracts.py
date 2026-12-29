@@ -276,6 +276,48 @@ class AddCartItemInput(CommerceModel):
     image_url: str | None = None
 
 
+class AddCatalogItemInput(CommerceModel):
+    """A cart add whose name, price and image come from the catalog, not the caller."""
+
+    user_id: str = Field(..., min_length=1)
+    product_id: str = Field(..., min_length=1)
+    quantity: int = Field(..., ge=1)
+    idempotency_key: str = Field(..., min_length=1)
+    size: str | None = Field(default=None, max_length=32)
+
+
+class CartItemRequest(CommerceModel):
+    """A product, size and quantity; the cart service takes the name and price from the catalog."""
+
+    product_id: str = Field(..., min_length=1)
+    quantity: int = Field(default=1, ge=1)
+    size: str | None = Field(default=None, max_length=32)
+
+
+class AddCartItemsInput(CommerceModel):
+    user_id: str = Field(..., min_length=1)
+    items: list[CartItemRequest] = Field(..., min_length=1, max_length=10)
+    idempotency_key: str = Field(..., min_length=1)
+
+
+class AddCartItemsResult(CommerceModel):
+    """The lines an add wrote; on a refusal none, and `error.details["refused"]` says why."""
+
+    ok: bool
+    lines: list[CartLine] = Field(default_factory=list)
+    error: CommerceError | None = None
+    meta: ToolMeta = Field(default_factory=ToolMeta)
+
+
+class ChangeCartLineSizeInput(CommerceModel):
+    user_id: str = Field(..., min_length=1)
+    cart_line_id: str = Field(..., min_length=1)
+    size: str = Field(..., min_length=1, max_length=32)
+    #: The line's quantity if None.
+    quantity: int | None = Field(default=None, ge=1)
+    idempotency_key: str = Field(..., min_length=1)
+
+
 class UpdateCartItemInput(CommerceModel):
     user_id: str = Field(..., min_length=1)
     cart_line_id: str = Field(..., min_length=1)
@@ -283,13 +325,23 @@ class UpdateCartItemInput(CommerceModel):
     idempotency_key: str = Field(..., min_length=1)
 
 
-class RemoveCartItemInput(CommerceModel):
-    user_id: str = Field(..., min_length=1)
+class CartLineRemoval(CommerceModel):
     cart_line_id: str = Field(..., min_length=1)
+    #: The whole line if None.
+    quantity: int | None = Field(default=None, ge=1)
+
+
+class RemoveCartLinesInput(CommerceModel):
+    user_id: str = Field(..., min_length=1)
+    lines: list[CartLineRemoval] = Field(..., min_length=1, max_length=10)
     idempotency_key: str = Field(..., min_length=1)
-    quantity: int = Field(default=1, ge=1)
-    product_id: str | None = None
-    display_name: str | None = None
+
+
+class RemoveCartLinesResult(CommerceModel):
+    ok: bool
+    message: str = ""
+    error: CommerceError | None = None
+    meta: ToolMeta = Field(default_factory=ToolMeta)
 
 
 class CartMutationResult(CommerceModel):

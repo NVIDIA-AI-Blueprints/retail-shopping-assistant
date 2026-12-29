@@ -5,23 +5,18 @@
 
 from __future__ import annotations
 
+import hashlib
 import logging
 from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel, Field, ValidationError, field_validator
-from shared.commerce_contracts import (
-    AddCartItemInput,
-    GetProductDetailsInput,
-    ProductSummary,
-    RemoveCartItemInput,
-    UpdateCartItemInput,
-)
+from shared.commerce_contracts import CommerceError, GetProductDetailsInput, ProductSummary
+from shared.commerce_tools import get_product_details
 
 from ..agenttypes import Cart, State
 from ..cart_format import (
     _format_cart,
     _format_cart_add_result,
-    _format_cart_remove_result,
     _format_cart_total,
     _format_size_change_result,
     _format_update_cart_result,
@@ -38,13 +33,9 @@ from ..cart_references import (
     _normalize_cart_add_tool_items,
     _one_size_note,
     _shopper_words_this_conversation,
+    _store_refusal,
 )
-from ..commerce_tools import (
-    add_cart_item,
-    get_product_details,
-    remove_cart_item,
-    update_cart_item,
-)
+from ..cart_service import Item
 from ..conversation_products import ConversationProductsError, ProductReferenceDescriptor
 from ..product_records import _product_detail_failure_message, _same_product_display_name
 from ..runtime.control_signals import EFFECTS_KEY, normalize_tool_result
@@ -126,6 +117,11 @@ def _another_size_held(
         "both."
     )
 
+
+#: The store's refusals of a size change; any other error is a failure to try again.
+_REFUSALS = frozenset(
+    {"size_required", "size_not_sold", "no_other_size", "out_of_stock", "price_unavailable"}
+)
 
 _LOOKUP_FAILED = (
     "this conversation's record could not be read, which is a fault on our "
@@ -290,34 +286,54 @@ def add_items_to_the_cart(
             rendered += "\n\n" + "\n".join(already_held)
         return rendered
 
+    if not resolved:
+        rendered = _format_cart_add_result(
+            [], failed, _refreshed_cart(runtime, state, identity, scope)
+        )
+        for extra in (notes, already_held):
+            if extra:
+                rendered += "\n\n" + "\n".join(extra)
+        return rendered
+
     added: list[str] = []
     committed: list[dict[str, Any]] = []
     other_sizes: list[str] = []
-    for product_ref, product, quantity, size in resolved:
-        # Size is part of the key: a 6 and an 8 in one turn are two mutations.
-        key = scope.cart_mutation_key(
-            f"{identity.request_id}:add:{product.product_id}"
-            f":{size or 'onesize'}:{quantity}"
+    # Size is part of the key: a 6 and an 8 in one turn are two mutations.
+    asked = "|".join(
+        f"{product.product_id}:{size or 'onesize'}:{quantity}"
+        for _ref, product, quantity, size in resolved
+    )
+    key = scope.cart_mutation_key(
+        f"{identity.request_id}:add:{hashlib.sha256(asked.encode()).hexdigest()[:16]}"
+    )
+    result = runtime._cart_service.add(
+        identity.cart_user_id,
+        [Item(product.product_id, quantity, size) for _ref, product, quantity, size in resolved],
+        idempotency_key=key,
+    )
+    refused = {
+        int(entry.get("index", -1)): CommerceError(
+            code=str(entry.get("error") or ""),
+            message=str(entry.get("message") or ""),
+            details={"sizes": entry["sizes"]} if entry.get("sizes") else {},
         )
-        result = add_cart_item(
-            AddCartItemInput(
-                user_id=str(identity.cart_user_id),
-                product_id=product.product_id,
-                display_name=product.display_name,
-                quantity=quantity,
-                size=size,
-                unit_price=product.price,
-                image_url=product.image_url,
-                idempotency_key=key,
-            ),
-            runtime.config.memory_port,
-        )
-        if not result.ok:
-            message = result.error.message if result.error else "Cart add failed."
+        for entry in ((result.error.details if result.error else {}).get("refused") or [])
+    }
+    for index, (product_ref, product, quantity, size) in enumerate(resolved):
+        if index >= len(result.lines):
+            if index in refused:
+                message = _store_refusal(refused[index], product, size)
+            else:
+                message = result.error.message if result.error else "Cart add failed."
             failed.append(f"- PRODUCT_REF '{product_ref}': {message}")
             continue
         committed.append(
-            _effect("added to cart", key, product_id=product.display_name, quantity=quantity)
+            _effect(
+                "added to cart",
+                f"{key}:{index}",
+                product_id=product.display_name,
+                quantity=quantity,
+            )
         )
         added.append(
             f"- {quantity} x {product.display_name}"
@@ -341,48 +357,56 @@ def add_items_to_the_cart(
     return _result(rendered, committed)
 
 
-def remove_a_cart_line(
+def remove_cart_lines(
     runtime: DeepAgentsRuntime,
     state: State,
     identity: RequestIdentity,
     scope: TurnScope,
-    cart_line_id: str,
-    quantity: int = 1,
+    lines: list[Any],
 ):
-    """`remove_cart_item_tool`."""
+    """`remove_cart_item_tool`: from every line named, or from none."""
 
-    quantity = max(1, int(quantity or 1))
-    line = _cart_line_by_id(cart_line_id, runtime._read_cart(identity.cart_user_id))
-    if line is None:
-        return f"No cart line with CART_LINE_ID '{cart_line_id}' could be found."
-    key = scope.cart_mutation_key(
-        f"{identity.request_id}:remove:{line['cart_line_id']}:{quantity}"
-    )
-    result = remove_cart_item(
-        RemoveCartItemInput(
-            user_id=str(identity.cart_user_id),
-            cart_line_id=line["cart_line_id"],
-            product_id=line.get("product_id"),
-            display_name=line["item"],
-            quantity=quantity,
-            idempotency_key=key,
-        ),
-        runtime.config.memory_port,
+    cart = runtime._read_cart(identity.cart_user_id)
+    wanted: dict[str, tuple[dict[str, Any], int]] = {}
+    missing: list[str] = []
+    for entry in lines:
+        asked = entry if isinstance(entry, dict) else entry.model_dump()
+        line = _cart_line_by_id(str(asked.get("cart_line_id") or ""), cart)
+        if line is None:
+            missing.append(str(asked.get("cart_line_id") or ""))
+            continue
+        held = int(line.get("amount") or 1)
+        quantity = min(held, int(asked.get("quantity") or held))
+        wanted.setdefault(line["cart_line_id"], (line, quantity))
+    if missing:
+        return (
+            "Nothing was removed: the cart has no line with CART_LINE_ID "
+            + ", ".join(f"'{line_id}'" for line_id in missing)
+            + ". Read the cart for current CART_LINE_IDs."
+        )
+    asked = ",".join(f"{line_id}x{quantity}" for line_id, (_line, quantity) in wanted.items())
+    key = scope.cart_mutation_key(f"{identity.request_id}:remove:{asked}")
+    result = runtime._cart_service.remove(
+        identity.cart_user_id,
+        [(line_id, quantity) for line_id, (_line, quantity) in wanted.items()],
+        idempotency_key=key,
     )
     _refreshed_cart(runtime, state, identity, scope)
-    rendered = _format_cart_remove_result(
-        result, fallback=f"Removed {quantity} {line['item']} from cart."
-    )
     if not result.ok:
-        return rendered
-    effect = _effect(
-        "removed from cart",
-        key,
-        product_id=line["item"],
-        cart_line_id=line["cart_line_id"],
-        quantity=quantity,
-    )
-    return _result(rendered, [effect])
+        message = result.error.message if result.error else "Cart remove failed."
+        return f"Nothing was removed: {message}"
+    removed = [f"{quantity} {line['item']}" for line, quantity in wanted.values()]
+    effects = [
+        _effect(
+            "removed from cart",
+            f"{key}:{index}",
+            product_id=line["item"],
+            cart_line_id=line["cart_line_id"],
+            quantity=quantity,
+        )
+        for index, (line, quantity) in enumerate(wanted.values())
+    ]
+    return _result(result.message or "Removed " + ", ".join(removed) + " from cart.", effects)
 
 
 def change_a_line_size(
@@ -394,11 +418,7 @@ def change_a_line_size(
     quantity: int,
     size: str,
 ):
-    """Move a cart line to another size: add the new size, then remove the old.
-
-    In that order, so a failure between the two leaves the shopper an extra
-    line rather than nothing.
-    """
+    """Move a cart line to another size, in one step the cart service makes."""
 
     line = _cart_line_by_id(cart_line_id, state.cart)
     if line is None:
@@ -436,64 +456,41 @@ def change_a_line_size(
         return f"CART_UPDATE_REFUSED: {size_issue}"
 
     product = detail.product
-    add_key = scope.cart_mutation_key(
-        f"{identity.request_id}:resize:add:{product_id}:{size}:{quantity}"
+    key = scope.cart_mutation_key(
+        f"{identity.request_id}:resize:{cart_line_id}:{size}:{quantity}"
     )
-    add = add_cart_item(
-        AddCartItemInput(
-            user_id=str(identity.cart_user_id),
-            product_id=product_id,
-            display_name=product.display_name,
-            quantity=quantity,
-            size=size,
-            unit_price=product.price,
-            image_url=product.image_url,
-            idempotency_key=add_key,
-        ),
-        runtime.config.memory_port,
+    moved = runtime._cart_service.change_size(
+        identity.cart_user_id,
+        cart_line_id=cart_line_id,
+        quantity=quantity,
+        size=size,
+        idempotency_key=key,
     )
-    if not add.ok:
-        message = add.error.message if add.error else "Cart add failed."
+    if moved.error is not None and moved.error.code in _REFUSALS:
+        return f"CART_UPDATE_REFUSED: {_store_refusal(moved.error, product, size)}"
+    if not moved.ok:
+        message = moved.error.message if moved.error else "Cart update failed."
         return (
             f"CART_UPDATE_FAILED: {message} The cart still holds "
-            f"{product.display_name} in size {held or 'onesize'}, and "
-            "nothing was removed."
+            f"{product.display_name} in size {held or 'onesize'}; nothing was changed."
         )
 
-    remove_key = scope.cart_mutation_key(f"{identity.request_id}:resize:remove:{cart_line_id}")
-    remove = remove_cart_item(
-        RemoveCartItemInput(
-            user_id=str(identity.cart_user_id),
-            cart_line_id=cart_line_id,
-            quantity=int(line.get("amount") or 1),
-            product_id=product_id,
-            display_name=product.display_name,
-            idempotency_key=remove_key,
-        ),
-        runtime.config.memory_port,
-    )
     cart = _refreshed_cart(runtime, state, identity, scope)
-    # Recorded as two mutations: on the unhappy path the cart holds both sizes.
     committed = [
-        _effect("added to cart", add_key, product_id=product.display_name, quantity=quantity)
+        _effect("added to cart", f"{key}:add", product_id=product.display_name, quantity=quantity),
+        _effect(
+            "removed from cart",
+            f"{key}:remove",
+            cart_line_id=cart_line_id,
+            product_id=product.display_name,
+        ),
     ]
-    if remove.ok:
-        committed.append(
-            _effect(
-                "removed from cart",
-                remove_key,
-                cart_line_id=cart_line_id,
-                product_id=product.display_name,
-            )
-        )
     rendered = _format_size_change_result(
         display_name=product.display_name,
         from_size=held,
         to_size=size,
         quantity=quantity,
         cart=cart,
-        old_line_removed=remove.ok,
-        old_line_id=cart_line_id,
     )
     return rendered, {EFFECTS_KEY: committed}
 
@@ -524,14 +521,8 @@ def update_a_cart_line(
         )
 
     key = scope.cart_mutation_key(f"{identity.request_id}:update:{cart_line_id}:{quantity}")
-    result = update_cart_item(
-        UpdateCartItemInput(
-            user_id=str(identity.cart_user_id),
-            cart_line_id=cart_line_id,
-            quantity=quantity,
-            idempotency_key=key,
-        ),
-        runtime.config.memory_port,
+    result = runtime._cart_service.set_quantity(
+        identity.cart_user_id, cart_line_id=cart_line_id, quantity=quantity, idempotency_key=key
     )
     rendered = _format_update_cart_result(
         result, _refreshed_cart(runtime, state, identity, scope)
@@ -556,6 +547,30 @@ class AddCartItemsToolInput(BaseModel):
             "One or more products to add. Each must use a PRODUCT_REF "
             "established by current-turn search or historical-product resolution."
         ),
+    )
+
+
+class _RemoveCartLineInput(BaseModel):
+    cart_line_id: str = Field(
+        description="CART_LINE_ID from get_cart_tool. Not the product name."
+    )
+    quantity: int | None = Field(
+        default=None,
+        ge=1,
+        description="How many to take off the line. Leave out to remove the whole line.",
+    )
+
+
+class _RemoveCartItemsInput(BaseModel):
+    _accept_lines_as_text = field_validator("lines", mode="before")(
+        _a_list_written_as_json_text
+    )
+
+    lines: list[_RemoveCartLineInput] = Field(
+        ...,
+        min_length=1,
+        max_length=10,
+        description="Every line the shopper asked to remove.",
     )
 
 
@@ -629,17 +644,20 @@ def build_cart_tools(
 
         return normalize_tool_result(add_items_to_the_cart(runtime, state, identity, scope, items))
 
-    @tool(return_direct=False, response_format="content_and_artifact")
-    def remove_cart_item_tool(cart_line_id: str, quantity: int = 1):
-        """Remove a cart line. Use ONLY on explicit shopper intent to remove
-        an item. Requires CART_LINE_ID from get_cart_tool — do not guess.
-        Use update_cart_items_tool to change quantity instead of removing
-        and re-adding.
+    @tool(
+        args_schema=_RemoveCartItemsInput,
+        return_direct=False,
+        response_format="content_and_artifact",
+    )
+    def remove_cart_item_tool(lines: list[_RemoveCartLineInput]):
+        """Remove cart lines. Use ONLY on explicit shopper intent to remove
+        items. Requires CART_LINE_ID values from get_cart_tool — do not guess.
+        Call once with every line the shopper asked to remove, not once per
+        line; it removes all of them or none. Use update_cart_items_tool to
+        change quantity instead of removing and re-adding.
         """
 
-        return normalize_tool_result(
-            remove_a_cart_line(runtime, state, identity, scope, cart_line_id, quantity)
-        )
+        return normalize_tool_result(remove_cart_lines(runtime, state, identity, scope, lines))
 
     @tool(
         args_schema=_UpdateCartItemsInput,

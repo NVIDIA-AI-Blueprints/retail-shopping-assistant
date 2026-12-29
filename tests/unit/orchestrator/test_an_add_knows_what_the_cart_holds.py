@@ -16,7 +16,7 @@ from types import ModuleType, SimpleNamespace
 from typing import Any
 
 import pytest
-from orchestrator.src.agenttypes import Cart, State
+from orchestrator.src.agenttypes import State
 from orchestrator.src.conversation_products import (
     ConversationProductMatch,
     ProductReferenceResolution,
@@ -24,12 +24,14 @@ from orchestrator.src.conversation_products import (
 )
 from orchestrator.src.runtime import identity as identity_mod
 from shared.commerce_contracts import (
-    CartMutationResult,
+    CommerceError,
     GetProductDetailsResult,
     Money,
     ProductDetail,
     ProductSummary,
 )
+
+from .fake_cart_service import FakeCartService
 
 
 def _text(result: Any) -> str:
@@ -59,48 +61,6 @@ def _line(line_id: str, size: str | None, quantity: int = 1) -> dict[str, Any]:
         "price": 69.99,
         **({"size": size} if size else {}),
     }
-
-
-class _Cart:
-    """The memory service's cart, including its idempotency ledger.
-
-    A key it has seen is answered with the stored result and changes nothing,
-    exactly as the service replays a retried mutation.
-    """
-
-    def __init__(self, lines: list[dict[str, Any]]) -> None:
-        self.lines = lines
-        self.writes: list[Any] = []
-        self.ledger: dict[str, CartMutationResult] = {}
-
-    def read(self, _user_id: int) -> Cart:
-        return Cart(contents=[dict(line) for line in self.lines])
-
-    def remove(self, request, _port) -> CartMutationResult:
-        if request.idempotency_key in self.ledger:
-            return self.ledger[request.idempotency_key]
-        self.lines = [
-            line for line in self.lines if line["cart_line_id"] != request.cart_line_id
-        ]
-        self.ledger[request.idempotency_key] = CartMutationResult(ok=True)
-        return self.ledger[request.idempotency_key]
-
-    def add(self, request, _port) -> CartMutationResult:
-        if request.idempotency_key in self.ledger:
-            return self.ledger[request.idempotency_key]
-        self.ledger[request.idempotency_key] = CartMutationResult(ok=True)
-        self.writes.append(request)
-        self.lines.append(
-            {
-                "cart_line_id": f"line_new_{request.size}",
-                "product_id": request.product_id,
-                "item": request.display_name,
-                "amount": request.quantity,
-                "price": 69.99,
-                **({"size": request.size} if request.size else {}),
-            }
-        )
-        return CartMutationResult(ok=True)
 
 
 @pytest.fixture
@@ -164,7 +124,7 @@ def add_tool(base_config, monkeypatch: pytest.MonkeyPatch):
         cart_user_id=222,
         request_id="request-a",
     )
-    cart = _Cart([])
+    cart = FakeCartService(names={"prod_dress": _DRESS["display_name"]}, price=69.99)
     monkeypatch.setattr(
         cart_ops_mod,
         "get_product_details",
@@ -172,8 +132,7 @@ def add_tool(base_config, monkeypatch: pytest.MonkeyPatch):
             ok=True, product=ProductDetail(**_DRESS)
         ),
     )
-    monkeypatch.setattr(cart_ops_mod, "add_cart_item", cart.add)
-    monkeypatch.setattr(cart_ops_mod, "remove_cart_item", cart.remove)
+    runtime._cart_service = cart
     monkeypatch.setattr(runtime, "_read_cart", cart.read)
 
     def start(query: str, lines: list[dict[str, Any]]):
@@ -197,7 +156,7 @@ def test_a_size_the_cart_already_holds_is_not_added_again(add_tool) -> None:
 
     result = add(items=_add("2"))
 
-    assert add_tool.cart.writes == []
+    assert add_tool.cart.adds == []
     assert [line["amount"] for line in add_tool.cart.lines] == [1]
     assert _effects(result) == []
     assert "already in the cart" in _text(result)
@@ -212,7 +171,7 @@ def test_more_of_a_line_is_pointed_at_the_quantity(add_tool) -> None:
     text = _text(add(items=_add("2", quantity=1)))
 
     assert "update_cart_items_tool" in text
-    assert add_tool.cart.writes == []
+    assert add_tool.cart.adds == []
 
 
 def test_another_size_is_added_and_the_old_line_named(add_tool) -> None:
@@ -222,7 +181,7 @@ def test_another_size_is_added_and_the_old_line_named(add_tool) -> None:
 
     result = add(items=_add("4"))
 
-    assert [write.size for write in add_tool.cart.writes] == ["4"]
+    assert [write.size for write in add_tool.cart.adds] == ["4"]
     assert sorted(line["size"] for line in add_tool.cart.lines) == ["2", "4"]
     text = _text(result)
     assert "already held size 2 (CART_LINE_ID line_dress_2)" in text
@@ -234,7 +193,7 @@ def test_an_add_to_a_cart_without_it_says_nothing_extra(add_tool) -> None:
 
     text = _text(add(items=_add("4")))
 
-    assert [write.size for write in add_tool.cart.writes] == ["4"]
+    assert [write.size for write in add_tool.cart.adds] == ["4"]
     assert "already" not in text
 
 
@@ -249,11 +208,75 @@ def test_adding_back_what_this_turn_removed_reaches_the_cart(add_tool) -> None:
     add = add_tool.start("add it in a 2, no remove it, actually add it back", [])
 
     add(items=_add("2"))
-    add_tool.start.remove(cart_line_id="line_new_2")
+    add_tool.start.remove(lines=[{"cart_line_id": "line_new_2"}])
     assert add_tool.cart.lines == []
 
     result = add(items=_add("2"))
 
     assert [line["size"] for line in add_tool.cart.lines] == ["2"]
     assert "Added:" in _text(result)
-    assert len({write.idempotency_key for write in add_tool.cart.writes}) == 2
+    assert len({call[2] for call in add_tool.cart.calls if call[0] == "add"}) == 2
+
+
+def test_a_refusal_only_the_store_can_make_reaches_the_model_in_its_words(add_tool) -> None:
+    """Stock is the gateway's to know; its refusal is told like any other."""
+
+    add = add_tool.start("add it in a 4", [])
+    add_tool.cart.fail["add"] = CommerceError(
+        code="out_of_stock",
+        message="Nothing was added.",
+        details={
+            "refused": [
+                {
+                    "index": 0,
+                    "product_id": "prod_dress",
+                    "error": "out_of_stock",
+                    "message": "'Black Satin Lace-Up Dress' is out of stock in 4.",
+                }
+            ]
+        },
+    )
+
+    text = _text(add(items=_add("4")))
+
+    assert "OUT OF STOCK. 'Black Satin Lace-Up Dress' is out of stock in 4." in text
+    assert add_tool.cart.lines == []
+
+
+def test_one_remove_takes_every_line_named(add_tool) -> None:
+    """"Remove both of those" is one call, and one change in the cart service."""
+
+    add_tool.start("remove both of those", [_line("line_2", "2"), _line("line_4", "4", 3)])
+
+    result = add_tool.start.remove(
+        lines=[{"cart_line_id": "line_2"}, {"cart_line_id": "line_4"}]
+    )
+
+    assert add_tool.cart.lines == []
+    assert [call[0] for call in add_tool.cart.calls] == ["remove"]
+    assert add_tool.cart.calls[0][1] == [("line_2", 1), ("line_4", 3)]
+    assert [(e["cart_line_id"], e["quantity"]) for e in _effects(result)] == [
+        ("line_2", 1),
+        ("line_4", 3),
+    ]
+
+
+def test_a_remove_naming_an_unknown_line_removes_nothing(add_tool) -> None:
+    add_tool.start("remove both", [_line("line_2", "2")])
+
+    result = add_tool.start.remove(
+        lines=[{"cart_line_id": "line_2"}, {"cart_line_id": "Black Satin Lace-Up Dress"}]
+    )
+
+    assert [line["cart_line_id"] for line in add_tool.cart.lines] == ["line_2"]
+    assert add_tool.cart.calls == []
+    assert _effects(result) == []
+    assert "Nothing was removed" in _text(result)
+
+
+def test_a_remove_can_take_part_of_a_line(add_tool) -> None:
+    add_tool.start("take one of those off", [_line("line_2", "2", 3)])
+
+    add_tool.start.remove(lines=[{"cart_line_id": "line_2", "quantity": 1}])
+
+    assert [line["amount"] for line in add_tool.cart.lines] == [2]

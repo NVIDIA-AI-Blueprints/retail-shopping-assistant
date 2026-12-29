@@ -19,12 +19,12 @@ from shared.commerce_contracts import (
     GetStorePolicyInput,
     GetStorePolicyResult,
 )
-
-from ..commerce_tools import (
+from shared.commerce_tools import (
     check_active_promotions,
     check_product_availability,
     get_store_policy,
 )
+
 from ..config import OrchestratorConfig
 from ..runtime.control_signals import normalize_tool_result
 from ..runtime.turn_scope import TurnScope

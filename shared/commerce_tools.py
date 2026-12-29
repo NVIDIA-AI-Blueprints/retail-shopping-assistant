@@ -14,6 +14,7 @@ protocol adapters share the same typed boundary.
 
 from __future__ import annotations
 
+import hashlib
 from pathlib import Path
 from threading import Lock
 from typing import Any
@@ -21,11 +22,17 @@ from urllib.parse import quote
 
 import requests
 from requests.adapters import HTTPAdapter
+from urllib3.util.retry import Retry
+
 from shared.commerce_contracts import (
     AddCartItemInput,
+    AddCartItemsInput,
+    AddCartItemsResult,
+    AddCatalogItemInput,
     Cart,
     CartLine,
     CartMutationResult,
+    ChangeCartLineSizeInput,
     CheckActivePromotionsResult,
     CheckProductAvailabilityInput,
     CheckProductAvailabilityResult,
@@ -39,19 +46,44 @@ from shared.commerce_contracts import (
     Money,
     ProductDetail,
     ProductSummary,
-    RemoveCartItemInput,
+    RemoveCartLinesInput,
+    RemoveCartLinesResult,
     SearchCatalogInput,
     SearchCatalogResult,
     StorePolicy,
     ToolMeta,
     UpdateCartItemInput,
 )
-from urllib3.util.retry import Retry
 
 _POLICY_CACHE: tuple[bool, dict[str, StorePolicy]] | None = None
 _POLICY_CACHE_LOCK = Lock()
 _POLICY_PLACEHOLDER_MARKER = "[operator placeholder]"
 _SIZED_AVAILABILITY_CATEGORIES = frozenset({"apparel", "footwear"})
+
+#: What the catalog carries for a product sold in exactly one size.
+ONE_SIZE = "onesize"
+
+
+def cart_user_id_for(cart_id: str) -> int:
+    """The memory service's integer key for an opaque cart handle."""
+
+    digest = hashlib.sha256(f"cart:{cart_id}".encode()).hexdigest()
+    return int(digest[:15], 16)
+
+
+def catalog_sizes(product: Any) -> list[str]:
+    """Read the sizes the catalog states for a product, as a model or a dict."""
+
+    if isinstance(product, dict):
+        attributes = product.get("attributes")
+    else:
+        attributes = getattr(product, "attributes", None)
+    raw = (attributes if isinstance(attributes, dict) else {}).get("sizes")
+    if isinstance(raw, str):
+        raw = [part.strip() for part in raw.split(",")]
+    if not isinstance(raw, (list, tuple)):
+        return []
+    return [str(value).strip() for value in raw if str(value).strip()]
 
 
 def search_catalog(
@@ -257,148 +289,254 @@ def get_cart(
     )
 
 
-def add_cart_item(
-    request: AddCartItemInput,
+
+def add_cart_items(
+    request: AddCartItemsInput,
     memory_retriever_url: str,
     *,
     timeout_seconds: float = 10,
     session: Any | None = None,
-) -> CartMutationResult:
-    """Add one item to the shopper cart through the memory service adapter."""
+) -> AddCartItemsResult:
+    """Add every item or none; the cart service checks each against the catalog.
 
-    display_name = request.display_name or request.product_id
-    payload: dict[str, Any] = {
-        "product_id": request.product_id,
-        "item": display_name,
-        "amount": request.quantity,
+    A refusal names each refused item in `error.details["refused"]`: its
+    `index`, `product_id`, `error`, `message` and, for a size, the `sizes` sold.
+    """
+
+    meta = ToolMeta(idempotency_key=request.idempotency_key)
+    body = {
+        "items": [item.model_dump(exclude_none=True) for item in request.items],
         "idempotency_key": request.idempotency_key,
     }
-    if request.unit_price is not None:
-        payload["price"] = request.unit_price.amount
-    if request.size:
-        payload["size"] = request.size
-
-    http = session or requests
-    try:
-        response = http.post(
-            f"{memory_retriever_url.rstrip('/')}/user/{request.user_id}/cart/add",
-            json=payload,
-            timeout=timeout_seconds,
-        )
-        response.raise_for_status()
-        data = response.json()
-    except requests.RequestException as exc:
-        return CartMutationResult(
-            ok=False,
-            error=CommerceError(
-                code="cart_add_failed",
-                message=f"Failed to add {request.quantity} {display_name} to cart.",
-                details={"error": str(exc)},
-            ),
-            meta=ToolMeta(idempotency_key=request.idempotency_key),
-        )
-    except ValueError as exc:
-        return CartMutationResult(
-            ok=False,
-            error=CommerceError(
-                code="cart_response_invalid",
-                message="Cart add returned an invalid response.",
-                details={"error": str(exc)},
-            ),
-            meta=ToolMeta(idempotency_key=request.idempotency_key),
-        )
-
-    changed_line = _cart_line_from_memory_item(data.get("cart_line") or {})
-    if changed_line is None or changed_line.product_id != request.product_id:
-        return CartMutationResult(
-            ok=False,
-            error=CommerceError(
-                code="cart_response_invalid",
-                message="Cart add returned an invalid response.",
-            ),
-            meta=ToolMeta(idempotency_key=request.idempotency_key),
-        )
-    return CartMutationResult(
-        ok=True,
-        changed_line=changed_line,
-        message=str(data.get("message") or ""),
-        meta=ToolMeta(idempotency_key=request.idempotency_key),
+    data = _cart_service_call(
+        session or requests,
+        "post",
+        f"{memory_retriever_url.rstrip('/')}/user/{request.user_id}/cart/items",
+        body,
+        timeout_seconds,
     )
+    if isinstance(data, CommerceError):
+        return AddCartItemsResult(ok=False, error=data, meta=meta)
+    lines = [_cart_line_from_memory_item(item) for item in data.get("cart_lines") or []]
+    if not lines or None in lines:
+        return AddCartItemsResult(ok=False, error=_invalid_cart_response(), meta=meta)
+    return AddCartItemsResult(ok=True, lines=lines, meta=meta)
 
 
-def remove_cart_item(
-    request: RemoveCartItemInput,
+def change_cart_line_size(
+    request: ChangeCartLineSizeInput,
     memory_retriever_url: str,
     *,
     timeout_seconds: float = 10,
     session: Any | None = None,
 ) -> CartMutationResult:
-    """Remove quantity from a cart line through the memory service adapter."""
+    """Move a line to another size the catalog sells, in one step.
 
-    display_name = request.display_name or request.cart_line_id
-    http = session or requests
+    The changed line is the one now holding the items: a line already of that
+    size absorbs them, and the old line is gone.
+    """
+
+    meta = ToolMeta(idempotency_key=request.idempotency_key)
+    cart_line_id = quote(request.cart_line_id, safe="")
+    body = {"size": request.size, "idempotency_key": request.idempotency_key}
+    if request.quantity is not None:
+        body["quantity"] = request.quantity
+    data = _cart_service_call(
+        session or requests,
+        "put",
+        f"{memory_retriever_url.rstrip('/')}/user/{request.user_id}/cart/{cart_line_id}/size",
+        body,
+        timeout_seconds,
+    )
+    if isinstance(data, CommerceError):
+        return CartMutationResult(ok=False, error=data, meta=meta)
+    line = _cart_line_from_memory_item(data.get("cart_line") or {})
+    if line is None:
+        return CartMutationResult(ok=False, error=_invalid_cart_response(), meta=meta)
+    return CartMutationResult(
+        ok=True, changed_line=line, message=str(data.get("message") or ""), meta=meta
+    )
+
+
+def _cart_service_call(
+    http: Any, method: str, url: str, body: dict[str, Any], timeout_seconds: float
+) -> dict[str, Any] | CommerceError:
+    """The cart service's answer, or its refusal as the error a caller can act on."""
+
     try:
-        response = http.post(
-            f"{memory_retriever_url.rstrip('/')}/user/{request.user_id}/cart/remove",
-            json={
-                "cart_line_id": request.cart_line_id,
-                "amount": request.quantity,
-                "idempotency_key": request.idempotency_key,
-            },
-            timeout=timeout_seconds,
-        )
+        response = getattr(http, method)(url, json=body, timeout=timeout_seconds)
+        status = getattr(response, "status_code", None)
+        if status == 404:
+            detail = _error_detail(response)
+            missing = detail.get("cart_line_ids") if isinstance(detail, dict) else None
+            return CommerceError(
+                code="cart_line_not_found",
+                message="No such line in this cart. Read the cart for current line IDs.",
+                details={"cart_line_ids": missing} if missing else {},
+            )
+        if status == 409:
+            return CommerceError(
+                code="idempotency_conflict",
+                message="That idempotency key was already used for a different cart change. "
+                "Use a new key for a new change.",
+            )
+        if status in (422, 503):
+            detail = response.json().get("detail")
+            if isinstance(detail, dict) and detail.get("error"):
+                extra = {k: v for k, v in detail.items() if k in ("refused", "sizes")}
+                return CommerceError(
+                    code=str(detail["error"]),
+                    message=str(detail.get("message") or "The cart change was refused."),
+                    retryable=status == 503,
+                    details=extra,
+                )
+            return CommerceError(code="invalid_request", message="The cart change was malformed.")
         response.raise_for_status()
         data = response.json()
     except requests.RequestException as exc:
-        return CartMutationResult(
-            ok=False,
-            error=CommerceError(
-                code="cart_remove_failed",
-                message=f"Failed to remove {request.quantity} {display_name} from cart.",
-                details={"error": str(exc)},
-            ),
-            meta=ToolMeta(idempotency_key=request.idempotency_key),
+        return CommerceError(
+            code="cart_update_failed",
+            message="The cart could not be changed right now. Try again.",
+            retryable=True,
+            details={"error": str(exc)},
         )
-    except ValueError as exc:
-        return CartMutationResult(
-            ok=False,
-            error=CommerceError(
-                code="cart_response_invalid",
-                message="Cart remove returned an invalid response.",
-                details={"error": str(exc)},
-            ),
-            meta=ToolMeta(idempotency_key=request.idempotency_key),
+    except ValueError:
+        return _invalid_cart_response()
+    return data if isinstance(data, dict) else _invalid_cart_response()
+
+
+def _error_detail(response: Any) -> Any:
+    try:
+        body = response.json()
+    except ValueError:
+        return None
+    return body.get("detail") if isinstance(body, dict) else None
+
+
+def _invalid_cart_response() -> CommerceError:
+    return CommerceError(code="cart_response_invalid", message="The cart answered unexpectedly.")
+
+
+def sold_size(product: Any, size: str | None) -> str | None | CommerceError:
+    """The size to record for this product, None if it is not sold by size,
+    or why the size cannot be sold.
+
+    A sized product needs one of the sizes the catalog sells, matched without
+    case; any size given for an unsized or one-size product is dropped.
+    """
+
+    sizes = catalog_sizes(product)
+    if not sizes or sizes == [ONE_SIZE]:
+        return None
+    chosen = (size or "").strip().casefold()
+    sold = next((value for value in sizes if value.casefold() == chosen), None)
+    if sold is None:
+        name = product.display_name
+        return CommerceError(
+            code="size_not_sold" if chosen else "size_required",
+            message=f"Choose one of the sizes of '{name}' sold: {', '.join(sizes)}.",
+            details={"sizes": sizes},
+        )
+    return sold
+
+
+def size_change_refusal(product: Any, size: str | None) -> CommerceError | None:
+    """Why a cart line of this product cannot move to this size, or None.
+
+    A product sold in one size, or with no sizes, has no second size to move
+    to: the add would merge into the line being moved, and the remove would
+    then empty it. Otherwise the size must be one `sold_size` allows.
+    """
+
+    if catalog_sizes(product) in ([], [ONE_SIZE]):
+        return CommerceError(
+            code="no_other_size",
+            message=f"'{product.display_name}' is sold in one size, so it has no size to change.",
+        )
+    sold = sold_size(product, size)
+    return sold if isinstance(sold, CommerceError) else None
+
+
+def vet_size_change(
+    request: AddCatalogItemInput, product: ProductDetail
+) -> AddCartItemInput | CommerceError:
+    """The new line a size change may add, or why it may not."""
+
+    return size_change_refusal(product, request.size) or vet_catalog_item(request, product)
+
+
+def vet_catalog_item(
+    request: AddCatalogItemInput, product: ProductDetail
+) -> AddCartItemInput | CommerceError:
+    """The cart add the catalog allows for this request, or why it allows none.
+
+    The product needs a price and must not be out of stock, nor the chosen
+    size's variant, and the size must be one `sold_size` allows. Stock the
+    catalog leaves "unknown" is allowed.
+    """
+
+    name = product.display_name
+    if product.price is None:
+        return CommerceError(code="price_unavailable", message=f"'{name}' has no price.")
+    if product.availability == "out_of_stock":
+        return CommerceError(code="out_of_stock", message=f"'{name}' is out of stock.")
+
+    size = sold_size(product, request.size)
+    if isinstance(size, CommerceError):
+        return size
+    if size is not None and any(
+        variant.availability == "out_of_stock"
+        and any(str(value).casefold() == size.casefold() for value in variant.options.values())
+        for variant in getattr(product, "variants", None) or ()
+    ):
+        return CommerceError(
+            code="out_of_stock",
+            message=f"'{name}' is out of stock in {size}.",
+            details={"sizes": catalog_sizes(product)},
         )
 
-    cart_line_data = data.get("cart_line") if isinstance(data, dict) else None
-    changed_line = None
-    if isinstance(cart_line_data, dict):
-        response_line_id = str(cart_line_data.get("cart_line_id") or "")
-        if response_line_id != request.cart_line_id:
-            return CartMutationResult(
-                ok=False,
-                error=CommerceError(
-                    code="cart_response_invalid",
-                    message="Cart remove returned an invalid response.",
-                ),
-                meta=ToolMeta(idempotency_key=request.idempotency_key),
-            )
-        changed_line = _cart_line_from_memory_item(cart_line_data)
-    else:
-        return CartMutationResult(
-            ok=False,
-            error=CommerceError(
-                code="cart_response_invalid",
-                message="Cart remove returned an invalid response.",
-            ),
-            meta=ToolMeta(idempotency_key=request.idempotency_key),
-        )
-    return CartMutationResult(
-        ok=True,
-        changed_line=changed_line,
-        message=str(data.get("message") or ""),
-        meta=ToolMeta(idempotency_key=request.idempotency_key),
+    return AddCartItemInput(
+        user_id=request.user_id,
+        product_id=product.product_id,
+        quantity=request.quantity,
+        idempotency_key=request.idempotency_key,
+        size=size,
+        display_name=name,
+        unit_price=product.price,
+        image_url=product.image_url,
     )
+
+
+def remove_cart_lines(
+    request: RemoveCartLinesInput,
+    memory_retriever_url: str,
+    *,
+    timeout_seconds: float = 10,
+    session: Any | None = None,
+) -> RemoveCartLinesResult:
+    """Remove from every line named or from none.
+
+    A line the cart does not hold refuses the request with `cart_line_not_found`,
+    naming the missing lines in `error.details["cart_line_ids"]`.
+    """
+
+    meta = ToolMeta(idempotency_key=request.idempotency_key)
+    body = {
+        "lines": [line.model_dump(exclude_none=True) for line in request.lines],
+        "idempotency_key": request.idempotency_key,
+    }
+    data = _cart_service_call(
+        session or requests,
+        "post",
+        f"{memory_retriever_url.rstrip('/')}/user/{request.user_id}/cart/items/remove",
+        body,
+        timeout_seconds,
+    )
+    if isinstance(data, CommerceError):
+        return RemoveCartLinesResult(ok=False, error=data, meta=meta)
+    if not isinstance(data.get("cart_lines"), list):
+        return RemoveCartLinesResult(ok=False, error=_invalid_cart_response(), meta=meta)
+    return RemoveCartLinesResult(ok=True, message=str(data.get("message") or ""), meta=meta)
 
 
 def update_cart_item(
@@ -431,6 +569,13 @@ def update_cart_item(
                 "cart_line_not_found",
                 f"CART_LINE_ID '{request.cart_line_id}' not found. "
                 "Call get_cart_tool to get current line IDs.",
+            )
+        if status_code == 409:
+            return _cart_update_failure(
+                request,
+                "idempotency_conflict",
+                "That idempotency key was already used for a different cart change. "
+                "Use a new key for a new change.",
             )
         if isinstance(status_code, int) and 400 <= status_code < 500:
             return _cart_update_failure(

@@ -15,6 +15,10 @@ one real session each:
 - [Gemini over MCP](GEMINI_MCP.md): the shopper connects the store to Gemini
   by URL, and Gemini uses the store's tools anonymously.
 
+Each walkthrough opens with a short video of its session:
+[Muse](videos/muse-shopping-explainer.mp4) (90 seconds) and
+[Gemini](videos/gemini-shopping-explainer.mp4) (83 seconds).
+
 ## Contents
 
 - [The two paths at a glance](#the-two-paths-at-a-glance)

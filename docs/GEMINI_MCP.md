@@ -13,8 +13,19 @@ For both paths side by side, and who handles what on each, start with
 The store's address appears as `shop.example.com`; put your own store's
 address in its place.
 
+## Watch it first
+
+[![Gemini shops over MCP: an 83-second walkthrough](images/gemini-shopping-explainer.jpg)](videos/gemini-shopping-explainer.mp4)
+
+[Gemini shops over MCP](videos/gemini-shopping-explainer.mp4) (83 seconds):
+an edited recording of a real session against the test store, with on-screen
+notes for each step: finding a dress, adding it, changing the size and
+quantity, a size the store doesn't sell, removing an item, and a new chat
+without the cart token. The store in the recording is a test deployment.
+
 ## Contents
 
+- [Watch it first](#watch-it-first)
 - [Who serves what](#who-serves-what)
 - [Connecting the store to Gemini](#connecting-the-store-to-gemini)
 - [How Gemini talks to the store](#how-gemini-talks-to-the-store)

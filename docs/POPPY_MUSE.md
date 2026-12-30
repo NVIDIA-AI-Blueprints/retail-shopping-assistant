@@ -17,8 +17,20 @@ step, start with [Personal Agents and the Store](PERSONAL_AGENTS.md). The other
 path, where the shopper connects the store to Gemini by URL, is in
 [Gemini over MCP](GEMINI_MCP.md).
 
+## Watch it first
+
+[![Muse shops with the retailer's agent: a 90-second walkthrough](images/muse-shopping-explainer.jpg)](videos/muse-shopping-explainer.mp4)
+
+[Muse shops with the retailer's agent](videos/muse-shopping-explainer.mp4)
+(90 seconds): an edited recording of the session this guide follows, with
+on-screen notes for each step: the Poppy conversation, the retailer's
+assistant searching and adding to the cart, styling advice, a size question,
+and Muse switching to the MCP tools for the checkout link. The store in the
+recording is a test deployment.
+
 ## Contents
 
+- [Watch it first](#watch-it-first)
 - [Who serves what](#who-serves-what)
 - [How the agent finds the store](#how-the-agent-finds-the-store)
 - [How the store knows who is calling](#how-the-store-knows-who-is-calling)

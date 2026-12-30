@@ -253,8 +253,10 @@ request again.
 - `DELETE /conversations/{conversation_id}`: Delete one conversation, leaving the cart
 - `POST /conversations/{conversation_id}/reset`: Return the conversation and its cart, then delete both
 - `GET /user/{user_id}/cart`: Cart contents
-- `POST /user/{user_id}/cart/add`, `/cart/remove`: Cart mutations
+- `POST /user/{user_id}/cart/items`: Add up to 10 products, all or none; name, price, size and stock come from the catalog
+- `PUT /user/{user_id}/cart/{cart_line_id}/size`: Change a line's size in one step
 - `PUT /user/{user_id}/cart/{cart_line_id}/quantity`: Set a line's quantity
+- `POST /user/{user_id}/cart/items/remove`: Remove from up to 10 lines, all or none
 - `POST /user/{user_id}/clear`: Delete a user's cart and legacy user row
 - `GET /health`, `GET /ready`: Liveness and readiness
 

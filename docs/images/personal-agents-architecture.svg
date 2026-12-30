@@ -1,0 +1,186 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1050" viewBox="0 0 1600 1050" role="img" aria-labelledby="title description">
+  <title id="title">Retail Shopping Assistant with personal agents</title>
+  <desc id="description">Shoppers reach the store through the website, through Muse over Poppy and MCP, or through Gemini over MCP. The website goes through nginx to the orchestrator. Personal agents go through a TLS proxy to the optional agent gateway, which offers discovery, identity, conversations with the retailer's agent, MCP store tools and checkout links. Every path ends at the same catalog retriever and cart service. UCP is not built.</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#52606d"/>
+    </marker>
+    <marker id="arrow-planned" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#9aa5b1"/>
+    </marker>
+    <style>
+      .title { font: 700 34px Arial, Helvetica, sans-serif; fill: #17212b; }
+      .subtitle { font: 400 18px Arial, Helvetica, sans-serif; fill: #52606d; }
+      .section { font: 700 19px Arial, Helvetica, sans-serif; fill: #345e08; letter-spacing: 0.3px; }
+      .box-title { font: 700 20px Arial, Helvetica, sans-serif; fill: #17212b; }
+      .box-text { font: 400 16px Arial, Helvetica, sans-serif; fill: #3e4c59; }
+      .box-key { font: 700 16px Arial, Helvetica, sans-serif; fill: #345e08; }
+      .planned-text { font: 400 16px Arial, Helvetica, sans-serif; fill: #7b8794; }
+      .planned-title { font: 700 20px Arial, Helvetica, sans-serif; fill: #7b8794; }
+      .arrow-label { font: 600 14px Arial, Helvetica, sans-serif; fill: #52606d; }
+      .planned-label { font: 600 14px Arial, Helvetica, sans-serif; fill: #9aa5b1; }
+      .note { font: 400 15px Arial, Helvetica, sans-serif; fill: #52606d; }
+      .panel { fill: #f7f9f5; stroke: #dce6d5; stroke-width: 2; }
+      .built { fill: #ffffff; stroke: #5a940e; stroke-width: 3; }
+      .built-bar { fill: #76b900; }
+      .planned { fill: #ffffff; stroke: #9aa5b1; stroke-width: 2.5; stroke-dasharray: 8 6; }
+      .flow { fill: none; stroke: #52606d; stroke-width: 2.5; marker-end: url(#arrow); }
+      .flow-planned { fill: none; stroke: #9aa5b1; stroke-width: 2.5; stroke-dasharray: 8 6; marker-end: url(#arrow-planned); }
+    </style>
+  </defs>
+
+  <rect width="1600" height="1050" fill="#ffffff"/>
+
+  <text x="70" y="56" class="title">Retail Shopping Assistant with Personal Agents</text>
+  <text x="70" y="86" class="subtitle">One store, three ways in: the website, Muse over Poppy, Gemini over MCP · one catalog, one cart service</text>
+  <circle cx="1330" cy="55" r="7" fill="#76b900"/>
+  <text x="1346" y="61" class="note">Built</text>
+  <rect x="1408" y="46" width="26" height="18" rx="4" class="planned"/>
+  <text x="1444" y="61" class="note">Not built</text>
+
+  <!-- 1. Shoppers -->
+  <rect x="50" y="112" width="1500" height="160" rx="18" class="panel"/>
+  <text x="78" y="146" class="section">1 · SHOPPERS AND THEIR AGENTS</text>
+
+  <g>
+    <rect x="85" y="162" width="300" height="92" rx="14" class="built"/>
+    <rect x="85" y="162" width="300" height="9" rx="4" class="built-bar"/>
+    <text x="235" y="200" text-anchor="middle" class="box-title">Shopper in a browser</text>
+    <text x="235" y="228" text-anchor="middle" class="box-text">The store's website</text>
+  </g>
+  <g>
+    <rect x="470" y="162" width="300" height="92" rx="14" class="built"/>
+    <rect x="470" y="162" width="300" height="9" rx="4" class="built-bar"/>
+    <text x="620" y="200" text-anchor="middle" class="box-title">Muse (Meta)</text>
+    <text x="620" y="228" text-anchor="middle" class="box-text">Personal agent · Poppy + MCP</text>
+  </g>
+  <g>
+    <rect x="855" y="162" width="300" height="92" rx="14" class="built"/>
+    <rect x="855" y="162" width="300" height="9" rx="4" class="built-bar"/>
+    <text x="1005" y="200" text-anchor="middle" class="box-title">Gemini (Google)</text>
+    <text x="1005" y="228" text-anchor="middle" class="box-text">Personal agent · MCP custom app</text>
+  </g>
+  <g>
+    <rect x="1240" y="162" width="270" height="92" rx="14" class="planned"/>
+    <text x="1375" y="200" text-anchor="middle" class="planned-title">Google UCP</text>
+    <text x="1375" y="228" text-anchor="middle" class="planned-text">Cart transfer · design note</text>
+  </g>
+
+  <!-- 2. Front doors -->
+  <rect x="50" y="300" width="1500" height="300" rx="18" class="panel"/>
+  <text x="78" y="334" class="section">2 · FRONT DOORS</text>
+
+  <g>
+    <rect x="85" y="360" width="300" height="210" rx="14" class="built"/>
+    <rect x="85" y="360" width="300" height="9" rx="4" class="built-bar"/>
+    <text x="235" y="400" text-anchor="middle" class="box-title">Website front end</text>
+    <text x="235" y="432" text-anchor="middle" class="box-text">
+      <tspan x="235" dy="0">nginx :3000 + React UI</tspan>
+      <tspan x="235" dy="26">/ → the UI</tspan>
+      <tspan x="235" dy="26">/api/ → the retailer's agent</tspan>
+      <tspan x="235" dy="26">/images/ → product images</tspan>
+    </text>
+  </g>
+
+  <g>
+    <rect x="470" y="360" width="300" height="210" rx="14" class="built"/>
+    <rect x="470" y="360" width="300" height="9" rx="4" class="built-bar"/>
+    <text x="620" y="400" text-anchor="middle" class="box-title">TLS proxy</text>
+    <text x="620" y="432" text-anchor="middle" class="box-text">
+      <tspan x="620" dy="0">Cloudflare Tunnel, or any</tspan>
+      <tspan x="620" dy="26">HTTPS reverse proxy</tspan>
+      <tspan x="620" dy="26">Agent paths → the gateway</tspan>
+      <tspan x="620" dy="26">Everything else → the website</tspan>
+    </text>
+  </g>
+
+  <g>
+    <rect x="855" y="346" width="655" height="238" rx="14" class="built"/>
+    <rect x="855" y="346" width="655" height="9" rx="4" class="built-bar"/>
+    <text x="1182" y="386" text-anchor="middle" class="box-title">Agent gateway :8020 (optional)</text>
+    <text x="885" y="420" class="box-text">
+      <tspan x="885" dy="0" class="box-key">Discovery</tspan><tspan> · /.well-known/poppy.json lists both doors</tspan>
+      <tspan x="885" dy="26" class="box-key">Identity</tspan><tspan> · signed Poppy Session, delegation, allow-list</tspan>
+      <tspan x="885" dy="26" class="box-key">Conversations</tspan><tspan> · /poppy/conversations → the retailer's agent</tspan>
+      <tspan x="885" dy="26" class="box-key">Store tools</tspan><tspan> · /mcp: search, product, cart, checkout link</tspan>
+      <tspan x="885" dy="26" class="box-key">Checkout links</tspan><tspan> · /cart/{link}: signed, read-only, expiring</tspan>
+      <tspan x="885" dy="26" class="box-key">Safety</tspan><tspan> · rate limits, size limits, one trace line per call</tspan>
+    </text>
+  </g>
+
+  <!-- 3. The store -->
+  <rect x="50" y="640" width="1500" height="330" rx="18" class="panel"/>
+  <text x="78" y="674" class="section">3 · THE STORE</text>
+
+  <g>
+    <rect x="85" y="700" width="420" height="200" rx="14" class="built"/>
+    <rect x="85" y="700" width="420" height="9" rx="4" class="built-bar"/>
+    <text x="295" y="740" text-anchor="middle" class="box-title">Retailer's agent (orchestrator)</text>
+    <text x="295" y="772" text-anchor="middle" class="box-text">
+      <tspan x="295" dy="0">The same Deep Agents turn for every channel</tspan>
+      <tspan x="295" dy="26">Skills grant its own tools per turn</tspan>
+      <tspan x="295" dy="26">Grounded reply from tool evidence</tspan>
+      <tspan x="295" dy="26">Guardrails (optional) · NVIDIA models</tspan>
+    </text>
+  </g>
+
+  <g>
+    <rect x="590" y="700" width="420" height="200" rx="14" class="built"/>
+    <rect x="590" y="700" width="420" height="9" rx="4" class="built-bar"/>
+    <text x="800" y="740" text-anchor="middle" class="box-title">Catalog retriever</text>
+    <text x="800" y="772" text-anchor="middle" class="box-text">
+      <tspan x="800" dy="0">Search, filters and ranking</tspan>
+      <tspan x="800" dy="26">Product facts: prices, sizes, images</tspan>
+      <tspan x="800" dy="26">No generative model</tspan>
+    </text>
+  </g>
+
+  <g>
+    <rect x="1090" y="700" width="420" height="200" rx="14" class="built"/>
+    <rect x="1090" y="700" width="420" height="9" rx="4" class="built-bar"/>
+    <text x="1300" y="740" text-anchor="middle" class="box-title">Cart service (memory retriever)</text>
+    <text x="1300" y="772" text-anchor="middle" class="box-text">
+      <tspan x="1300" dy="0">Every cart and every cart rule</tspan>
+      <tspan x="1300" dy="26">Adds and sizes checked against the catalog</tspan>
+      <tspan x="1300" dy="26">Idempotent changes</tspan>
+      <tspan x="1300" dy="26">Conversation turns and products shown</tspan>
+    </text>
+  </g>
+
+  <!-- Shoppers to front doors -->
+  <path d="M 235 254 L 235 358" class="flow"/>
+  <text x="245" y="292" class="arrow-label">http :3000</text>
+  <path d="M 620 254 L 620 358" class="flow"/>
+  <text x="610" y="292" text-anchor="end" class="arrow-label">HTTPS · Poppy + MCP</text>
+  <path d="M 1005 254 L 1005 286 L 710 286 L 710 358" class="flow"/>
+  <text x="860" y="279" text-anchor="middle" class="arrow-label">HTTPS · MCP</text>
+  <path d="M 1375 254 L 1375 344" class="flow-planned"/>
+  <text x="1385" y="292" class="planned-label">would add</text>
+  <text x="1385" y="310" class="planned-label">/ucp/v1/carts</text>
+
+  <!-- Proxy fan-out -->
+  <path d="M 770 465 L 853 465" class="flow"/>
+  <text x="811" y="455" text-anchor="middle" class="arrow-label">agent</text>
+  <text x="811" y="490" text-anchor="middle" class="arrow-label">paths</text>
+  <path d="M 470 465 L 387 465" class="flow"/>
+  <text x="428" y="455" text-anchor="middle" class="arrow-label">the</text>
+  <text x="428" y="490" text-anchor="middle" class="arrow-label">rest</text>
+
+  <!-- Front doors to the store -->
+  <path d="M 235 570 L 235 698" class="flow"/>
+  <text x="245" y="627" class="arrow-label">website turns</text>
+  <path d="M 950 584 L 950 618 L 420 618 L 420 698" class="flow"/>
+  <text x="685" y="611" text-anchor="middle" class="arrow-label">Poppy conversation turns (Muse)</text>
+  <path d="M 1100 584 L 1100 656 L 900 656 L 900 698" class="flow"/>
+  <path d="M 1300 584 L 1300 698" class="flow"/>
+  <text x="1310" y="627" class="arrow-label">MCP store tools (Muse, Gemini)</text>
+
+  <!-- Inside the store -->
+  <path d="M 505 800 L 588 800" class="flow"/>
+  <text x="547" y="790" text-anchor="middle" class="arrow-label">search</text>
+  <path d="M 295 900 L 295 936 L 1300 936 L 1300 902" class="flow"/>
+  <text x="800" y="928" text-anchor="middle" class="arrow-label">its cart tools and turns</text>
+
+  <text x="70" y="1004" class="note">Muse can use both doors: a conversation with the retailer's agent, or the store tools directly. Gemini uses the store tools only.</text>
+  <text x="70" y="1028" class="note">Every path ends at the same catalog and cart service, under the same rules. UCP is not built; see docs/UCP_GEMINI.md.</text>
+</svg>

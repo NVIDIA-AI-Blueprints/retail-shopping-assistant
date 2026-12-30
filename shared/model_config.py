@@ -24,6 +24,14 @@ DEFAULT_CONFIG_ROOT = Path("/app/shared/configs")
 MODEL_CONFIG_FILE_NAME = "models.yaml"
 SOURCES = {"endpoint", "local_model", "disabled"}
 GUARDRAIL_ROLES = ("content_safety", "topic_control", "multimodal_safety")
+#: Request body that turns a reasoning model's thinking off. NVIDIA endpoints
+#: read the chat template switch; OpenRouter ignores it and reads `reasoning`.
+#: Each ignores the other's field. With thinking on, a call can spend its whole
+#: token budget reasoning and return no answer.
+NO_THINKING: dict[str, Any] = {
+    "chat_template_kwargs": {"enable_thinking": False},
+    "reasoning": {"enabled": False},
+}
 
 
 class ModelConfigError(ValueError):

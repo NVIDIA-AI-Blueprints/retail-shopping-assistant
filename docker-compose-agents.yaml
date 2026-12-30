@@ -1,0 +1,45 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+#
+# Optional agent gateway, so shoppers' personal agents can shop this store
+# (agent_gateway/README.md). It runs beside the standard stack:
+#
+#   docker compose -f docker-compose.yaml -f docker-compose-agents.yaml up -d --build --no-deps agent-gateway
+#
+# It listens on host loopback only. A TLS proxy or tunnel in front of it
+# publishes /.well-known/poppy.json, /poppy/, /mcp and /cart/ to the internet.
+
+services:
+
+  agent-gateway:
+    build:
+      context: ./agent_gateway
+    container_name: agent-gateway
+    ports:
+      - "127.0.0.1:8020:8020"
+    environment:
+      # Required: the gateway refuses to start without them.
+      - PUBLIC_BASE_URL=${PUBLIC_BASE_URL:-}
+      - POPPY_ID_SECRET=${POPPY_ID_SECRET:-}
+      # Pass-through, no defaults here: agent_gateway/src/settings.py holds
+      # them. Empty means unset.
+      - STORE_NAME=${STORE_NAME:-}
+      - AGENT_DESCRIPTION=${AGENT_DESCRIPTION:-}
+      - ALLOWED_AGENTS=${ALLOWED_AGENTS:-}
+      - PRODUCT_IMAGE_BASE_URL=${PRODUCT_IMAGE_BASE_URL:-}
+      - IAT_WINDOW_S=${IAT_WINDOW_S:-}
+      - AGENT_CACHE_TTL_S=${AGENT_CACHE_TTL_S:-}
+      - TURN_TIMEOUT_S=${TURN_TIMEOUT_S:-}
+      - CHECKOUT_LINK_TTL_S=${CHECKOUT_LINK_TTL_S:-}
+      - RATE_LIMIT_PER_MINUTE=${RATE_LIMIT_PER_MINUTE:-}
+      - CHAT_RATE_LIMIT_PER_MINUTE=${CHAT_RATE_LIMIT_PER_MINUTE:-}
+      - CHAT_RATE_LIMIT_TOTAL_PER_MINUTE=${CHAT_RATE_LIMIT_TOTAL_PER_MINUTE:-}
+      - CLIENT_IP_HEADER=${CLIENT_IP_HEADER:-}
+    volumes:
+      - ./shared:/app/shared:ro
+    depends_on:
+      - orchestrator
+      - catalog-retriever
+      - memory-retriever
+    networks:
+      - shopping-network

@@ -69,7 +69,19 @@ Run it on NVIDIA-hosted endpoints with no local GPU, or serve the models yoursel
 
 [Open the architecture diagram at full size](docs/images/retail-diagram-shopping-assistant-blueprint.jpg).
 
-Five services, each owning one concern:
+The same store can also serve shoppers' personal agents, such as Muse and
+Gemini, through the optional agent gateway. The website path is unchanged:
+
+![Architecture with personal agents](docs/images/personal-agents-architecture.svg)
+
+[Open the personal agents diagram at full size](docs/images/personal-agents-architecture.svg).
+
+Muse can use both doors: a conversation with the retailer's agent, or the
+store tools directly. Gemini uses the store tools only. Every path ends at the
+same catalog and cart service.
+[Personal Agents](docs/PERSONAL_AGENTS.md) explains both paths and how to try them.
+
+Five services, plus the optional agent gateway, each owning one concern:
 
 | Service | Owns |
 |---------|------|
@@ -78,6 +90,7 @@ Five services, each owning one concern:
 | **Memory Retriever** | Durable turns, cart state, and presented-product history |
 | **Guardrails** | Content safety and topic control, when enabled |
 | **UI** | React front end with shopper selection and per-turn detail |
+| **Agent Gateway** (optional) | The front door for personal agents: Poppy discovery, identity and conversations, MCP store tools, checkout links |
 
 A turn starts a durable record before any model work, activates the smallest
 applicable skill set, dispatches only the tools those skills grant, and
@@ -124,6 +137,11 @@ sizing, setup, and model metrics. No GPUs of your own?
 [NVIDIA Brev](https://developer.nvidia.com/brev) offers pay-as-you-go GPU
 instances; [On NVIDIA Brev](docs/DEPLOYMENT.md#on-nvidia-brev) covers the setup.
 
+**Want personal agents to shop it too?** With the store running on port 3000,
+[Try it with Muse and Gemini](docs/PERSONAL_AGENTS.md#try-it-from-the-website-to-muse-and-gemini)
+adds the optional agent gateway beside the website, publishes it on HTTPS, and
+walks through a first session with each agent.
+
 ## Notebooks
 
 The notebooks take the deployment you just made and teach what it does. They
@@ -161,6 +179,7 @@ your role.
 7. **[API Reference](docs/API.md)** — endpoints, request and response models, and streaming frames
 8. **[Catalog Architecture](docs/CATALOG_ARCHITECTURE.md)** — the data format, declaring which fields become shopper-facing filters, and reindexing onto your own catalog
 9. **[Guardrails](docs/GUARDRAILS.md)** — the optional safety layer: how it decides, what a failed check costs, and how to turn it on
+10. **[Personal Agents](docs/PERSONAL_AGENTS.md)** — optional: let shoppers' agents, such as Muse and Gemini, shop the store beside the website
 
 Contributors should also read [AGENTS.md](AGENTS.md), the service map and file
 layout for this codebase.

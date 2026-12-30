@@ -9,13 +9,13 @@ from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel, ValidationError
 from shared.commerce_contracts import CatalogCapabilities, GetProductDetailsInput
+from shared.commerce_tools import ONE_SIZE, catalog_sizes, get_product_details
 
 from ..agenttypes import State
 from ..catalog_capabilities import format_catalog_capabilities_for_prompt
 from ..catalog_format import _format_product_detail_record, format_catalog_shape
 from ..catalog_request import CatalogSearchPlan, execute_catalog_search
 from ..catalog_search import SearchContext, search_catalog
-from ..commerce_tools import get_product_details
 from ..conversation_products import (
     ConversationProductsError,
     ProductReferenceDescriptor,
@@ -25,8 +25,6 @@ from ..conversation_products import (
     near_miss_field,
 )
 from ..product_records import (
-    _ONE_SIZE,
-    _advertised_sizes,
     _append_product_results,
     _detail_fields_already_held,
     _product_detail_failure_message,
@@ -492,7 +490,7 @@ def build_catalog_tools(
                 # by the shopper: act on it rather than asking permission,
                 # and ask for a size only when the product has sizes.
                 match = exact[0]
-                sizes = _advertised_sizes(match)
+                sizes = catalog_sizes(match)
                 lines.append(
                     f"'{match.display_name}' is the product they named, by "
                     "the catalog's own name for it. They have chosen it. "
@@ -509,7 +507,7 @@ def build_catalog_tools(
                         # none, and a garment added in a size nobody chose
                         # is the failure this must not reintroduce.
                         "add it."
-                        if sizes == [_ONE_SIZE]
+                        if sizes == [ONE_SIZE]
                         else "ask which size"
                         + (
                             ", offering " + ", ".join(sizes)

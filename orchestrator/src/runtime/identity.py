@@ -10,6 +10,8 @@ import json
 import uuid
 from dataclasses import dataclass
 
+from shared.commerce_tools import cart_user_id_for
+
 
 @dataclass(frozen=True)
 class RequestIdentity:
@@ -55,12 +57,6 @@ def create_request_identity(
         cart_user_id=cart_user_id_for(cart),
         request_id=request_id or str(uuid.uuid4()),
     )
-
-
-def cart_user_id_for(cart_id: str) -> int:
-    """The memory service's integer key for an opaque cart handle."""
-
-    return _stable_numeric_id("cart", cart_id)
 
 
 def _stable_numeric_id(namespace: str, value: str) -> int:

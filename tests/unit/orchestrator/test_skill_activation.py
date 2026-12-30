@@ -731,39 +731,62 @@ def test_the_catalog_returns_to_a_turn_that_reopens_its_search() -> None:
     )
 
 
-def test_active_phase_rejects_multiple_shopping_tools_in_one_model_step() -> None:
+def test_active_phase_passes_several_shopping_calls_from_one_step_to_the_tools() -> None:
+    """Providers may ignore parallel_tool_calls=False; each call is checked as it runs."""
+
     middleware = _middleware()
     middleware.activate(
         {"/shopper/product-discovery/SKILL.md": "# Product Discovery"},
         ["product-discovery"],
     )
+    response = ModelResponse(
+        result=[
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {"id": "search-a", "name": "search_catalog_tool", "args": {"query": "tops"}},
+                    {"id": "search-b", "name": "search_catalog_tool", "args": {"query": "skirts"}},
+                ],
+            )
+        ]
+    )
 
-    with pytest.raises(
-        ShopperSkillActivationError,
-        match="multiple shopping tools in one step",
-    ):
-        middleware.wrap_model_call(
-            _model_request(_activated_messages()),
-            lambda _: ModelResponse(
-                result=[
-                    AIMessage(
-                        content="",
-                        tool_calls=[
-                            {
-                                "id": "search-a",
-                                "name": "search_catalog_tool",
-                                "args": {"query": "tops"},
-                            },
-                            {
-                                "id": "search-b",
-                                "name": "search_catalog_tool",
-                                "args": {"query": "skirts"},
-                            },
-                        ],
-                    )
-                ]
-            ),
+    assert (
+        middleware.wrap_model_call(_model_request(_activated_messages()), lambda _: response)
+        is response
+    )
+
+
+@pytest.mark.asyncio
+async def test_calls_from_one_step_run_one_at_a_time_in_the_order_sent() -> None:
+    middleware = _middleware()
+    events: list[str] = []
+
+    def handler_for(name: str):
+        async def handler(prepared: ToolCallRequest) -> ToolMessage:
+            events.append(f"{name} start")
+            await asyncio.sleep(0.01)
+            events.append(f"{name} end")
+            return ToolMessage(content=name, tool_call_id=f"{name}-call")
+
+        return handler
+
+    calls = [
+        middleware.awrap_tool_call(
+            _tool_request(SKILL_ACTIVATION_TOOL_NAME, []), handler_for(name)
         )
+        for name in ("first", "second", "third")
+    ]
+    await asyncio.gather(*calls)
+
+    assert events == [
+        "first start",
+        "first end",
+        "second start",
+        "second end",
+        "third start",
+        "third end",
+    ]
 
 
 def test_failed_activation_exposes_no_tools() -> None:

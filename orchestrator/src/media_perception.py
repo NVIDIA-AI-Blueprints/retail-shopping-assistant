@@ -13,6 +13,7 @@ import re
 from typing import Any
 
 from openai import OpenAI
+from shared.model_config import NO_THINKING
 
 from .agenttypes import State
 
@@ -176,7 +177,7 @@ class MediaPerceptionClient:
                 messages=self._messages(state),
                 temperature=_TEMPERATURE,
                 max_tokens=_MAX_TOKENS,
-                extra_body={"chat_template_kwargs": {"enable_thinking": False}},
+                extra_body=NO_THINKING,
             )
             content = response.choices[0].message.content or ""
         except Exception as exc:  # noqa: BLE001 - media perception is optional.

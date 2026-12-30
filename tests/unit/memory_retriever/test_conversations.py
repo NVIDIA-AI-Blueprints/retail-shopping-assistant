@@ -19,7 +19,20 @@ from sqlalchemy import create_engine, text
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
+from .catalog_stub import Catalog, add_line, install
+
 REPO_ROOT = Path(__file__).resolve().parents[3]
+
+
+_catalog: Catalog
+
+
+@pytest.fixture(autouse=True)
+def catalog(monkeypatch: pytest.MonkeyPatch) -> Catalog:
+    """The catalog the cart reads names and prices from."""
+    global _catalog
+    _catalog = install(monkeypatch)
+    return _catalog
 
 
 @pytest.fixture
@@ -135,9 +148,7 @@ def _present_products(
 def test_start_returns_recent_turns_projection_and_authoritative_cart(
     conversation_db: TestClient,
 ) -> None:
-    added = conversation_db.post(
-        "/user/7/cart/add",
-        json={
+    added = add_line(conversation_db, _catalog, 7, {
             "product_id": "bag-1",
             "item": "Structured Bag",
             "amount": 1,
@@ -1586,7 +1597,7 @@ def test_stale_retry_reuses_cart_mutation_idempotency_key(
         "price": 45.0,
         "idempotency_key": f"{request_id}:add:bag-1:1",
     }
-    first_add = conversation_db.post("/user/7/cart/add", json=mutation)
+    first_add = add_line(conversation_db, _catalog, 7, mutation)
     with memory_main.SessionLocal() as db:
         turn = (
             db.query(memory_main.ConversationTurn)
@@ -1601,7 +1612,7 @@ def test_stale_retry_reuses_cart_mutation_idempotency_key(
         "conversation-cart-crash",
         request_id=request_id,
     )
-    repeated_add = conversation_db.post("/user/7/cart/add", json=mutation)
+    repeated_add = add_line(conversation_db, _catalog, 7, mutation)
 
     assert first_add.status_code == 200
     assert retried.status_code == 200
@@ -1616,9 +1627,7 @@ def test_stale_retry_reuses_cart_mutation_idempotency_key(
 def test_memory_reads_what_the_next_turn_would_see_without_starting_it(
     conversation_db: TestClient,
 ) -> None:
-    conversation_db.post(
-        "/user/7/cart/add",
-        json={
+    add_line(conversation_db, _catalog, 7, {
             "product_id": "bag-1",
             "item": "Structured Tote",
             "amount": 1,
@@ -1680,9 +1689,7 @@ def test_reset_hands_back_everything_it_deletes(
     then needs a second endpoint and a user id it may never have held.
     """
 
-    conversation_db.post(
-        "/user/7/cart/add",
-        json={
+    add_line(conversation_db, _catalog, 7, {
             "product_id": "bag-1",
             "item": "Structured Bag",
             "amount": 1,
@@ -1759,9 +1766,7 @@ def test_delete_cascades_conversation_rows_but_preserves_cart_and_context(
     with memory_main.SessionLocal() as db:
         db.add(memory_main.User(id=7, context="legacy"))
         db.commit()
-    conversation_db.post(
-        "/user/7/cart/add",
-        json={
+    add_line(conversation_db, _catalog, 7, {
             "product_id": "bag-1",
             "item": "Structured Bag",
             "amount": 1,
@@ -2256,9 +2261,7 @@ def test_two_sizes_of_one_product_are_two_cart_lines(conversation_db) -> None:
     """
 
     for size in ("6", "8"):
-        added = conversation_db.post(
-            "/user/9911/cart/add",
-            json={
+        added = add_line(conversation_db, _catalog, 9911, {
                 "item": "The Office A-line Dress",
                 "amount": 1,
                 "price": 179.99,
@@ -2286,9 +2289,7 @@ def test_the_same_size_added_twice_merges_into_one_line(conversation_db) -> None
     """Quantity, not a second line."""
 
     for key in ("a", "b"):
-        conversation_db.post(
-            "/user/9912/cart/add",
-            json={
+        add_line(conversation_db, _catalog, 9912, {
                 "item": "The Office A-line Dress",
                 "amount": 1,
                 "price": 179.99,
@@ -2306,9 +2307,7 @@ def test_the_same_size_added_twice_merges_into_one_line(conversation_db) -> None
 
 
 def test_a_one_size_product_records_no_size(conversation_db) -> None:
-    conversation_db.post(
-        "/user/9913/cart/add",
-        json={
+    add_line(conversation_db, _catalog, 9913, {
             "item": "Classic Black Patent Leather Purse",
             "amount": 1,
             "price": 49.90,
@@ -2334,9 +2333,7 @@ def test_one_key_reused_with_a_different_size_is_not_a_replay(
     reported as success, with nothing added.
     """
 
-    first = conversation_db.post(
-        "/user/9914/cart/add",
-        json={
+    first = add_line(conversation_db, _catalog, 9914, {
             "item": "The Office A-line Dress",
             "amount": 1,
             "price": 179.99,
@@ -2347,9 +2344,7 @@ def test_one_key_reused_with_a_different_size_is_not_a_replay(
     )
     assert first.status_code == 200
 
-    second = conversation_db.post(
-        "/user/9914/cart/add",
-        json={
+    second = add_line(conversation_db, _catalog, 9914, {
             "item": "The Office A-line Dress",
             "amount": 1,
             "price": 179.99,

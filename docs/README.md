@@ -75,6 +75,11 @@ hardware.
 | Document | What it covers |
 |----------|----------------|
 | [API Reference](API.md) | Endpoints, request and response models, streaming frames, guardrail reporting, and error handling |
+| [Agent gateway](../agent_gateway/README.md) | The optional front door for shoppers' personal agents: Poppy discovery and conversations, MCP tools, checkout links |
+| [Personal Agents and the Store](PERSONAL_AGENTS.md) | How shoppers' AI agents use the store: the Muse (Poppy) and Gemini (MCP) paths side by side, and who handles each step |
+| [Muse over Poppy](POPPY_MUSE.md) | One real Muse session, step by step, from Muse through the shopping assistant, with the protocol trace and a spec compliance table |
+| [Gemini over MCP](GEMINI_MCP.md) | Connecting the store to Gemini as a custom app, anonymous carts with cart tokens, and MCP compliance |
+| [Gemini and UCP](UCP_GEMINI.md) | Design note: what Google's Universal Commerce Protocol would add, and a cart-transfer layer that fits this store (not built) |
 | [UI](../ui/README.md) | React app structure, local development, and build |
 
 ### Use your own catalog

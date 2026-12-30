@@ -25,16 +25,16 @@ from types import ModuleType, SimpleNamespace
 from typing import Any
 
 import pytest
-from orchestrator.src.agenttypes import Cart, State
+from orchestrator.src.agenttypes import State
 from orchestrator.src.runtime import identity as identity_mod
 from shared.commerce_contracts import (
-    CartLine,
-    CartMutationResult,
     CommerceError,
     GetProductDetailsResult,
     Money,
     ProductDetail,
 )
+
+from .fake_cart_service import FakeCartService
 
 
 def _text(result: Any) -> str:
@@ -66,42 +66,6 @@ def _line(size: str | None, quantity: int = 1) -> dict[str, Any]:
     if size:
         line["size"] = size
     return line
-
-
-class _Cart:
-    """The cart as the shopper's lines, read back after every mutation.
-
-    The tool reads the cart it changed rather than trusting the mutation
-    result, so a stub that reports success without moving a line would pass
-    tests the live cart fails.
-    """
-
-    def __init__(self, lines: list[dict[str, Any]]) -> None:
-        self.lines = lines
-
-    def read(self, _user_id: int) -> Cart:
-        return Cart(contents=[dict(line) for line in self.lines])
-
-    def add(self, request, _port) -> CartMutationResult:
-        self.lines.append(
-            {
-                "cart_line_id": f"line_new_{request.size}",
-                "product_id": request.product_id,
-                "item": request.display_name,
-                "amount": request.quantity,
-                "price": 129.99,
-                **({"size": request.size} if request.size else {}),
-            }
-        )
-        return CartMutationResult(ok=True)
-
-    def remove(self, request, _port) -> CartMutationResult:
-        self.lines = [
-            line
-            for line in self.lines
-            if line["cart_line_id"] != request.cart_line_id
-        ]
-        return CartMutationResult(ok=True)
 
 
 @pytest.fixture
@@ -150,7 +114,10 @@ def cart_tools(base_config, monkeypatch: pytest.MonkeyPatch):
         request_id="request-a",
     )
 
-    cart = _Cart([_line("7")])
+    # The tool reads the cart it changed rather than trusting the mutation
+    # result, so a stub that reports success without moving a line would pass
+    # tests the live cart fails.
+    cart = FakeCartService([_line("7")], names={"prod_heels": "Jade Suede Heels"}, price=129.99)
     catalog: dict[str, Any] = {
         "result": GetProductDetailsResult(ok=True, product=_heels())
     }
@@ -161,8 +128,7 @@ def cart_tools(base_config, monkeypatch: pytest.MonkeyPatch):
         "get_product_details",
         lambda *_a, **_k: catalog["result"],
     )
-    monkeypatch.setattr(cart_ops_mod, "add_cart_item", cart.add)
-    monkeypatch.setattr(cart_ops_mod, "remove_cart_item", cart.remove)
+    runtime._cart_service = cart
     monkeypatch.setattr(runtime, "_read_cart", cart.read)
 
     state = State(user_id=111, query="change the heels to an 8")
@@ -193,30 +159,12 @@ class TestASizeChangeIsOneCall:
         assert "CART SIZE CHANGED" in _text(result)
         assert "size 8" in _text(result)
 
-    def test_the_add_runs_before_the_remove(self, cart_tools, monkeypatch) -> None:
-        """Order is the whole safety property, so it is pinned rather than read.
-
-        Removing first and failing the add would leave the shopper with
-        nothing. Adding first and failing the remove leaves them one line too
-        many, which is visible and recoverable.
-        """
-
-        order: list[str] = []
-        add, remove = cart_tools.cart.add, cart_tools.cart.remove
-        monkeypatch.setattr(
-            cart_tools.cart_ops_mod,
-            "add_cart_item",
-            lambda *a, **k: (order.append("add"), add(*a, **k))[1],
-        )
-        monkeypatch.setattr(
-            cart_tools.cart_ops_mod,
-            "remove_cart_item",
-            lambda *a, **k: (order.append("remove"), remove(*a, **k))[1],
-        )
+    def test_the_line_changes_in_one_cart_service_call(self, cart_tools) -> None:
+        """The cart service moves the line in one step; the tool must not split the change."""
 
         cart_tools.update(cart_line_id="line_heels_7", quantity=1, size="8")
 
-        assert order == ["add", "remove"]
+        assert [call[0] for call in cart_tools.cart.calls] == ["size"]
 
     def test_both_mutations_are_recorded_as_committed(self, cart_tools) -> None:
         """A turn that dies after this still has to say what the cart holds."""
@@ -299,46 +247,23 @@ class TestWhatIsStillRefused:
     ) -> None:
         """Routing it through the add would put a second line on one size."""
 
-        updates: list[Any] = []
-
-        def fake_update(request, _port) -> CartMutationResult:
-            updates.append(request)
-            return CartMutationResult(
-                ok=True,
-                changed_line=CartLine(
-                    cart_line_id=request.cart_line_id,
-                    product_id="prod_heels",
-                    display_name="Jade Suede Heels",
-                    quantity=request.quantity,
-                ),
-            )
-
-        monkeypatch.setattr(
-            cart_tools.cart_ops_mod, "update_cart_item", fake_update
-        )
-
         result = _text(
             cart_tools.update(cart_line_id="line_heels_7", quantity=2, size="7")
         )
 
         assert "CART UPDATED" in result
-        assert [request.quantity for request in updates] == [2]
+        assert [call[:3] for call in cart_tools.cart.calls] == [("set", "line_heels_7", 2)]
         assert len(cart_tools.cart.lines) == 1
 
 
 class TestNothingIsLostWhenAStepFails:
-    def test_a_failed_add_leaves_the_line_they_have(
+    def test_a_failed_change_leaves_the_line_they_have(
         self, cart_tools, monkeypatch
     ) -> None:
-        """Adding first is what makes this failure safe: nothing is half-done."""
+        """The cart service changes the size in one step, so nothing is half-done."""
 
-        monkeypatch.setattr(
-            cart_tools.cart_ops_mod,
-            "add_cart_item",
-            lambda *_a, **_k: CartMutationResult(
-                ok=False,
-                error=CommerceError(code="upstream", message="Cart is unavailable."),
-            ),
+        cart_tools.cart.fail["size"] = CommerceError(
+            code="upstream", message="Cart is unavailable."
         )
 
         result = _text(
@@ -346,37 +271,8 @@ class TestNothingIsLostWhenAStepFails:
         )
 
         assert result.startswith("CART_UPDATE_FAILED")
-        assert "nothing was removed" in result
+        assert "nothing was changed" in result
         assert [line.get("size") for line in cart_tools.cart.lines] == ["7"]
-
-    def test_a_failed_remove_says_the_cart_holds_both(
-        self, cart_tools, monkeypatch
-    ) -> None:
-        """The extra line is the shopper's to pay for, so the turn names it.
-
-        Reporting a clean replacement here would be a lie the shopper finds at
-        checkout, so the report carries the id that finishes the job instead.
-        """
-
-        monkeypatch.setattr(
-            cart_tools.cart_ops_mod,
-            "remove_cart_item",
-            lambda *_a, **_k: CartMutationResult(
-                ok=False,
-                error=CommerceError(code="conflict", message="Line is locked."),
-            ),
-        )
-
-        result = _text(
-            cart_tools.update(cart_line_id="line_heels_7", quantity=1, size="8")
-        )
-
-        assert result.startswith("CART SIZE PARTIALLY CHANGED")
-        assert "line_heels_7" in result
-        assert "remove_cart_item_tool" in result
-        assert sorted(
-            line.get("size") for line in cart_tools.cart.lines
-        ) == ["7", "8"]
 
     def test_a_catalog_that_cannot_be_read_changes_nothing(
         self, cart_tools

@@ -6,6 +6,7 @@
 
 ### Source
 
+- [agent-gateway](https://github.com/NVIDIA-AI-Blueprints/retail-shopping-assistant/tree/main/agent_gateway) ([Apache-2.0](https://spdx.org/licenses/Apache-2.0.html))
 - [Catalog Indexer](https://github.com/NVIDIA-AI-Blueprints/retail-shopping-assistant/tree/main/catalog_retriever) ([Apache-2.0](https://spdx.org/licenses/Apache-2.0.html))
 - [Catalog Retriever](https://github.com/NVIDIA-AI-Blueprints/retail-shopping-assistant/tree/main/catalog_retriever) ([Apache-2.0](https://spdx.org/licenses/Apache-2.0.html))
 - [Guardrails Service](https://github.com/NVIDIA-AI-Blueprints/retail-shopping-assistant/tree/main/guardrails) ([Apache-2.0](https://spdx.org/licenses/Apache-2.0.html))
@@ -63,6 +64,7 @@
 - [charset-normalizer](https://pypi.org/project/charset-normalizer/) ([MIT](https://spdx.org/licenses/MIT.html))
 - [click](https://pypi.org/project/click/) ([BSD-3-Clause](https://spdx.org/licenses/BSD-3-Clause.html))
 - [contourpy](https://pypi.org/project/contourpy/) ([BSD-3-Clause](https://spdx.org/licenses/BSD-3-Clause.html))
+- [cryptography](https://pypi.org/project/cryptography/) ([Apache-2.0 OR BSD-3-Clause](https://spdx.org/licenses/Apache-2.0.html))
 - [cycler](https://pypi.org/project/cycler/) ([BSD-3-Clause](https://spdx.org/licenses/BSD-3-Clause.html))
 - [deepagents](https://pypi.org/project/deepagents/) ([MIT](https://spdx.org/licenses/MIT.html))
 - [distro](https://pypi.org/project/distro/) ([Apache License, Version 2.0](https://spdx.org/licenses/ApacheLicenseVersion2.0.html))
@@ -91,7 +93,7 @@
 - [milvus-lite](https://pypi.org/project/milvus-lite/) ([Apache-2.0](https://spdx.org/licenses/Apache-2.0.html))
 - [multidict](https://pypi.org/project/multidict/) ([Apache-2.0](https://spdx.org/licenses/Apache-2.0.html))
 - [nemoguardrails](https://pypi.org/project/nemoguardrails/) ([Apache-2.0](https://spdx.org/licenses/Apache-2.0.html))
-- [numpy](https://pypi.org/project/numpy/) ([BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0](https://spdx.org/licenses/BSD-3-Clause.html))
+- [numpy](https://pypi.org/project/numpy/) ([BSD-3-Clause AND 0BSD AND MIT AND CC0-1.0](https://spdx.org/licenses/BSD-3-Clause.html))
 - [openai](https://pypi.org/project/openai/) ([Apache-2.0](https://spdx.org/licenses/Apache-2.0.html))
 - [openinference-instrumentation-langchain](https://pypi.org/project/openinference-instrumentation-langchain/) ([Apache-2.0](https://spdx.org/licenses/Apache-2.0.html))
 - [opentelemetry-exporter-otlp-proto-http](https://pypi.org/project/opentelemetry-exporter-otlp-proto-http/) ([Apache-2.0](https://spdx.org/licenses/Apache-2.0.html))
@@ -102,9 +104,10 @@
 - [pillow](https://pypi.org/project/pillow/) ([MIT-CMU](https://spdx.org/licenses/MIT-CMU.html))
 - [pillow](https://pypi.org/project/pillow/) ([MIT-CMU](https://spdx.org/licenses/MIT-CMU.html))
 - [propcache](https://pypi.org/project/propcache/) ([Apache-2.0](https://spdx.org/licenses/Apache-2.0.html))
-- [protobuf](https://pypi.org/project/protobuf/) ([3-Clause BSD License](https://spdx.org/licenses/3-ClauseBSDLicense.html))
+- [protobuf](https://pypi.org/project/protobuf/) ([BSD-3-Clause](https://spdx.org/licenses/BSD-3-Clause.html))
 - [pydantic](https://pypi.org/project/pydantic/) ([MIT](https://spdx.org/licenses/MIT.html))
 - [pydantic_core](https://pypi.org/project/pydantic_core/) ([MIT](https://spdx.org/licenses/MIT.html))
+- [PyJWT](https://pypi.org/project/PyJWT/) ([MIT](https://spdx.org/licenses/MIT.html))
 - [pymilvus](https://pypi.org/project/pymilvus/) ([Apache-2.0](https://spdx.org/licenses/Apache-2.0.html))
 - [pyparsing](https://pypi.org/project/pyparsing/) ([MIT](https://spdx.org/licenses/MIT.html))
 - [pytest](https://pypi.org/project/pytest/) ([MIT](https://spdx.org/licenses/MIT.html))
